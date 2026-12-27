@@ -6,31 +6,28 @@ final class DisplayLayoutEngineTests: XCTestCase {
     private let laptop = DisplayDescriptor(
         id: 1,
         name: "Built-in Retina Display",
-        frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
         isPrimary: true
     )
     private let projector = DisplayDescriptor(
         id: 2,
         name: "Epson Projector",
-        frame: CGRect(x: 1512, y: 0, width: 1920, height: 1080),
         isPrimary: false
     )
     private let sideTV = DisplayDescriptor(
         id: 3,
         name: "LG OLED TV",
-        frame: CGRect(x: -1920, y: 0, width: 1920, height: 1080),
         isPrimary: false
     )
 
-    func testSingleScreenDisablesDJMode() {
+    func testSingleScreenDisablesDualScreenMode() {
         let resolution = DisplayLayoutEngine.resolve(
             displays: [laptop],
-            djModeRequested: false,
+            dualScreenRequested: false,
             preferredExternalDisplayID: nil
         )
 
-        XCTAssertFalse(resolution.isDJModeAvailable)
-        XCTAssertFalse(resolution.isDJModeActive)
+        XCTAssertFalse(resolution.isDualScreenAvailable)
+        XCTAssertFalse(resolution.isDualScreenActive)
         XCTAssertFalse(resolution.fellBackToSingleScreen)
         XCTAssertTrue(resolution.externalDisplays.isEmpty)
         XCTAssertNil(resolution.selectedExternalDisplayID)
@@ -40,57 +37,57 @@ final class DisplayLayoutEngineTests: XCTestCase {
     func testTwoScreensRoutesVisualsToExternalAndControlsToPrimary() {
         let idle = DisplayLayoutEngine.resolve(
             displays: [laptop, projector],
-            djModeRequested: false,
+            dualScreenRequested: false,
             preferredExternalDisplayID: nil
         )
-        XCTAssertTrue(idle.isDJModeAvailable)
-        XCTAssertFalse(idle.isDJModeActive)
+        XCTAssertTrue(idle.isDualScreenAvailable)
+        XCTAssertFalse(idle.isDualScreenActive)
         XCTAssertEqual(idle.selectedExternalDisplayID, projector.id)
         XCTAssertEqual(idle.plan, .singleScreen(visualScreen: laptop))
 
         let active = DisplayLayoutEngine.resolve(
             displays: [laptop, projector],
-            djModeRequested: true,
+            dualScreenRequested: true,
             preferredExternalDisplayID: nil
         )
-        XCTAssertTrue(active.isDJModeAvailable)
-        XCTAssertTrue(active.isDJModeActive)
+        XCTAssertTrue(active.isDualScreenAvailable)
+        XCTAssertTrue(active.isDualScreenActive)
         XCTAssertFalse(active.fellBackToSingleScreen)
         XCTAssertEqual(active.externalDisplays, [projector])
-        XCTAssertEqual(active.plan, .dualScreenDJ(visualScreen: projector, controlScreen: laptop))
+        XCTAssertEqual(active.plan, .dualScreen(visualScreen: projector, controlScreen: laptop))
     }
 
     func testThreeScreensHonorsPreferredExternalAndFallsBackIfPreferredUnplugs() {
         let chosenTV = DisplayLayoutEngine.resolve(
             displays: [laptop, projector, sideTV],
-            djModeRequested: true,
+            dualScreenRequested: true,
             preferredExternalDisplayID: sideTV.id
         )
-        XCTAssertTrue(chosenTV.isDJModeActive)
+        XCTAssertTrue(chosenTV.isDualScreenActive)
         XCTAssertEqual(chosenTV.externalDisplays, [projector, sideTV])
         XCTAssertEqual(chosenTV.selectedExternalDisplayID, sideTV.id)
-        XCTAssertEqual(chosenTV.plan, .dualScreenDJ(visualScreen: sideTV, controlScreen: laptop))
+        XCTAssertEqual(chosenTV.plan, .dualScreen(visualScreen: sideTV, controlScreen: laptop))
 
-        // If preferred TV disconnects while projector remains attached, stay in DJ mode on projector
+        // If preferred TV disconnects while projector remains attached, stay in Dual-Screen Mode on projector
         let switchedToProjector = DisplayLayoutEngine.resolve(
             displays: [laptop, projector],
-            djModeRequested: true,
+            dualScreenRequested: true,
             preferredExternalDisplayID: sideTV.id
         )
-        XCTAssertTrue(switchedToProjector.isDJModeActive)
+        XCTAssertTrue(switchedToProjector.isDualScreenActive)
         XCTAssertFalse(switchedToProjector.fellBackToSingleScreen)
         XCTAssertEqual(switchedToProjector.selectedExternalDisplayID, projector.id)
-        XCTAssertEqual(switchedToProjector.plan, .dualScreenDJ(visualScreen: projector, controlScreen: laptop))
+        XCTAssertEqual(switchedToProjector.plan, .dualScreen(visualScreen: projector, controlScreen: laptop))
     }
 
     func testUnpluggingLastExternalDisplayFallsBackToSingleScreenSafely() {
         let fallback = DisplayLayoutEngine.resolve(
             displays: [laptop],
-            djModeRequested: true,
+            dualScreenRequested: true,
             preferredExternalDisplayID: projector.id
         )
-        XCTAssertFalse(fallback.isDJModeAvailable)
-        XCTAssertFalse(fallback.isDJModeActive)
+        XCTAssertFalse(fallback.isDualScreenAvailable)
+        XCTAssertFalse(fallback.isDualScreenActive)
         XCTAssertTrue(fallback.fellBackToSingleScreen)
         XCTAssertNil(fallback.selectedExternalDisplayID)
         XCTAssertEqual(fallback.plan, .singleScreen(visualScreen: laptop))

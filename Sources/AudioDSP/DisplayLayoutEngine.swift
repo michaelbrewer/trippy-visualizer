@@ -1,72 +1,68 @@
 import CoreGraphics
 import Foundation
 
-/// Platform-independent snapshot of a connected display so dual-screen DJ routing can be unit-tested headlessly.
+// shortcut: lives in AudioDSP so `swift test` can exercise pure display routing without launching AppKit;
+// move into a dedicated shared Core target when a second non-DSP engine is added.
+
+/// Platform-independent snapshot of a connected display so dual-screen routing can be unit-tested headlessly.
 public struct DisplayDescriptor: Equatable, Identifiable, Sendable {
-    public let id: UInt32
+    public let id: CGDirectDisplayID
     public let name: String
-    public let frame: CGRect
     public let isPrimary: Bool
 
-    public init(id: UInt32, name: String, frame: CGRect, isPrimary: Bool) {
+    public init(id: CGDirectDisplayID, name: String, isPrimary: Bool) {
         self.id = id
         self.name = name
-        self.frame = frame
         self.isPrimary = isPrimary
     }
 }
 
 public enum DisplayRoutingPlan: Equatable, Sendable {
     case singleScreen(visualScreen: DisplayDescriptor?)
-    case dualScreenDJ(visualScreen: DisplayDescriptor, controlScreen: DisplayDescriptor)
+    case dualScreen(visualScreen: DisplayDescriptor, controlScreen: DisplayDescriptor)
 }
 
 public struct DisplayLayoutResolution: Equatable, Sendable {
     public let plan: DisplayRoutingPlan
-    public let isDJModeAvailable: Bool
+    public let isDualScreenAvailable: Bool
     public let externalDisplays: [DisplayDescriptor]
-    public let selectedExternalDisplayID: UInt32?
+    public let selectedExternalDisplayID: CGDirectDisplayID?
     public let fellBackToSingleScreen: Bool
 
-    public var isDJModeActive: Bool {
-        if case .dualScreenDJ = plan { return true }
+    public var isDualScreenActive: Bool {
+        if case .dualScreen = plan { return true }
         return false
     }
 
     public init(
         plan: DisplayRoutingPlan,
-        isDJModeAvailable: Bool,
+        isDualScreenAvailable: Bool,
         externalDisplays: [DisplayDescriptor],
-        selectedExternalDisplayID: UInt32?,
+        selectedExternalDisplayID: CGDirectDisplayID?,
         fellBackToSingleScreen: Bool
     ) {
         self.plan = plan
-        self.isDJModeAvailable = isDJModeAvailable
+        self.isDualScreenAvailable = isDualScreenAvailable
         self.externalDisplays = externalDisplays
         self.selectedExternalDisplayID = selectedExternalDisplayID
         self.fellBackToSingleScreen = fellBackToSingleScreen
     }
 }
 
-/// Pure display-routing rules for single-screen overlay vs dual-screen DJ mode.
+/// Pure display-routing rules for single-screen overlay vs Dual-Screen Mode (external visuals + private controls).
 public enum DisplayLayoutEngine {
-    public static func isDJModeAvailable(displays: [DisplayDescriptor]) -> Bool {
-        guard let control = primaryDisplay(in: displays) else { return false }
-        return displays.contains { $0.id != control.id }
-    }
-
     public static func resolve(
         displays: [DisplayDescriptor],
-        djModeRequested: Bool,
-        preferredExternalDisplayID: UInt32?
+        dualScreenRequested: Bool,
+        preferredExternalDisplayID: CGDirectDisplayID?
     ) -> DisplayLayoutResolution {
         guard let controlScreen = primaryDisplay(in: displays) else {
             return DisplayLayoutResolution(
                 plan: .singleScreen(visualScreen: nil),
-                isDJModeAvailable: false,
+                isDualScreenAvailable: false,
                 externalDisplays: [],
                 selectedExternalDisplayID: nil,
-                fellBackToSingleScreen: djModeRequested
+                fellBackToSingleScreen: dualScreenRequested
             )
         }
 
@@ -80,10 +76,10 @@ public enum DisplayLayoutEngine {
             return externals.first
         }()
 
-        if djModeRequested, let visualScreen = chosenExternal {
+        if dualScreenRequested, let visualScreen = chosenExternal {
             return DisplayLayoutResolution(
-                plan: .dualScreenDJ(visualScreen: visualScreen, controlScreen: controlScreen),
-                isDJModeAvailable: true,
+                plan: .dualScreen(visualScreen: visualScreen, controlScreen: controlScreen),
+                isDualScreenAvailable: true,
                 externalDisplays: externals,
                 selectedExternalDisplayID: visualScreen.id,
                 fellBackToSingleScreen: false
@@ -92,10 +88,10 @@ public enum DisplayLayoutEngine {
 
         return DisplayLayoutResolution(
             plan: .singleScreen(visualScreen: controlScreen),
-            isDJModeAvailable: available,
+            isDualScreenAvailable: available,
             externalDisplays: externals,
             selectedExternalDisplayID: chosenExternal?.id,
-            fellBackToSingleScreen: djModeRequested && !available
+            fellBackToSingleScreen: dualScreenRequested && !available
         )
     }
 
@@ -115,16 +111,13 @@ public enum DisplayLayoutEngine {
             let visibleEnough = !intersection.isNull
                 && intersection.width >= min(200, saved.width * 0.5)
                 && intersection.height >= min(150, saved.height * 0.5)
+            let width = min(saved.width, visibleBounds.width)
+            let height = min(saved.height, visibleBounds.height)
             if visibleEnough {
-                let width = min(saved.width, visibleBounds.width)
-                let height = min(saved.height, visibleBounds.height)
                 let x = min(max(saved.origin.x, visibleBounds.minX), visibleBounds.maxX - width)
                 let y = min(max(saved.origin.y, visibleBounds.minY), visibleBounds.maxY - height)
                 return CGRect(x: x, y: y, width: width, height: height)
             }
-
-            let width = min(saved.width, visibleBounds.width)
-            let height = min(saved.height, visibleBounds.height)
             return CGRect(
                 x: visibleBounds.midX - width / 2,
                 y: visibleBounds.midY - height / 2,

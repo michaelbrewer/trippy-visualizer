@@ -97,12 +97,11 @@ public final class VisualizerController: ObservableObject {
     @Published public var isControlsExpanded: Bool = true
     @Published public var searchQuery: String = ""
 
-    // DJ Dual-Screen state (available only when 2+ displays are connected)
-    @Published public private(set) var connectedDisplays: [DisplayDescriptor] = []
+    // Dual-Screen Mode state (available only when 2+ displays are connected)
     @Published public private(set) var externalDisplays: [DisplayDescriptor] = []
-    @Published public private(set) var isDJModeAvailable: Bool = false
-    @Published public private(set) var isDJModeActive: Bool = false
-    @Published public private(set) var selectedExternalDisplayID: UInt32?
+    @Published public private(set) var isDualScreenAvailable: Bool = false
+    @Published public private(set) var isDualScreenActive: Bool = false
+    @Published public private(set) var selectedExternalDisplayID: CGDirectDisplayID?
 
     // Live DSP telemetry
     @Published public private(set) var analysis = AudioAnalysisSnapshot()
@@ -117,7 +116,8 @@ public final class VisualizerController: ObservableObject {
     public var onToggleFullscreen: (() -> Void)?
     public var onDisplayLayoutChanged: ((DisplayLayoutResolution) -> Void)?
 
-    private var preferredExternalDisplayID: UInt32?
+    private var connectedDisplays: [DisplayDescriptor] = []
+    private var preferredExternalDisplayID: CGDirectDisplayID?
     private var lastSignalDate = Date()
     private var lastPresetSwitchDate = Date.distantPast
 
@@ -143,7 +143,7 @@ public final class VisualizerController: ObservableObject {
         self.overlayBlendMode = OverlayBlendMode(rawValue: savedBlendRaw) ?? .lumaKey
         self.overlayOpacity = defaults.object(forKey: "tv.overlayOpacity") as? Float ?? 0.85
         if let savedDisplay = defaults.object(forKey: "tv.preferredExternalDisplayID") as? NSNumber {
-            self.preferredExternalDisplayID = savedDisplay.uint32Value
+            self.preferredExternalDisplayID = CGDirectDisplayID(savedDisplay.uint32Value)
         }
 
         self.presetLibrary = PresetLibrary()
@@ -206,13 +206,13 @@ public final class VisualizerController: ObservableObject {
     }
 
     public func toggleHUD() {
-        guard !isDJModeActive else { return }
+        guard !isDualScreenActive else { return }
         isHUDVisible.toggle()
         onHUDVisibilityChanged?(isHUDVisible)
     }
 
     public func toggleSettingsPanel() {
-        guard !isDJModeActive else { return }
+        guard !isDualScreenActive else { return }
         if !isHUDVisible {
             isHUDVisible = true
             isControlsExpanded = true
@@ -228,44 +228,44 @@ public final class VisualizerController: ObservableObject {
         onHUDVisibilityChanged?(true)
     }
 
-    // MARK: - DJ Dual-Screen Routing
+    // MARK: - Dual-Screen Routing
 
-    public var activeAudienceDisplayName: String? {
+    public var activeExternalDisplayName: String? {
         guard let id = selectedExternalDisplayID else { return externalDisplays.first?.name }
         return externalDisplays.first(where: { $0.id == id })?.name ?? externalDisplays.first?.name
     }
 
     public func updateConnectedDisplays(_ displays: [DisplayDescriptor]) {
         connectedDisplays = displays
-        applyDisplayLayout(djModeRequested: isDJModeActive)
+        applyDisplayLayout(dualScreenRequested: isDualScreenActive)
     }
 
-    public func toggleDJMode() {
-        setDJMode(!isDJModeActive)
+    public func toggleDualScreenMode() {
+        setDualScreenMode(!isDualScreenActive)
     }
 
-    public func setDJMode(_ enabled: Bool) {
-        let target = enabled && isDJModeAvailable
-        guard target != isDJModeActive else { return }
-        applyDisplayLayout(djModeRequested: target)
+    public func setDualScreenMode(_ enabled: Bool) {
+        let target = enabled && isDualScreenAvailable
+        guard target != isDualScreenActive else { return }
+        applyDisplayLayout(dualScreenRequested: target)
     }
 
-    public func selectExternalDisplay(_ displayID: UInt32) {
+    public func selectExternalDisplay(_ displayID: CGDirectDisplayID) {
         guard preferredExternalDisplayID != displayID || selectedExternalDisplayID != displayID else { return }
         preferredExternalDisplayID = displayID
         UserDefaults.standard.set(NSNumber(value: displayID), forKey: "tv.preferredExternalDisplayID")
-        applyDisplayLayout(djModeRequested: isDJModeActive)
+        applyDisplayLayout(dualScreenRequested: isDualScreenActive)
     }
 
-    private func applyDisplayLayout(djModeRequested: Bool) {
+    private func applyDisplayLayout(dualScreenRequested: Bool) {
         let resolution = DisplayLayoutEngine.resolve(
             displays: connectedDisplays,
-            djModeRequested: djModeRequested,
+            dualScreenRequested: dualScreenRequested,
             preferredExternalDisplayID: preferredExternalDisplayID
         )
         externalDisplays = resolution.externalDisplays
-        isDJModeAvailable = resolution.isDJModeAvailable
-        isDJModeActive = resolution.isDJModeActive
+        isDualScreenAvailable = resolution.isDualScreenAvailable
+        isDualScreenActive = resolution.isDualScreenActive
         selectedExternalDisplayID = resolution.selectedExternalDisplayID
         onDisplayLayoutChanged?(resolution)
     }
