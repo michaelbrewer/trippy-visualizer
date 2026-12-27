@@ -2,7 +2,7 @@
 
 A lightweight native macOS music visualizer built in **Swift + AppKit + SwiftUI + Core Audio + Accelerate (`vDSP`)**, dynamically linked against **[libprojectM v4](https://github.com/projectM-visualizer/projectm)** (MilkDrop engine) with **[Sonic Visualiser](https://www.sonicvisualiser.org/)**-inspired real-time DSP shaping and drum/transient onset detection.
 
-![Trippy Visualizer hero banner showing Flying Between Mountains and layered Black Hole + Star Swarm](docs/screenshots/social-preview.png)
+![Trippy Visualizer hero banner showing Flying Between Mountains and layered Black Hole + Star Swarm](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@9c1be49/docs/screenshots/social-preview.png)
 
 ## Built-In Original Scenes & Layer 2 Blending
 
@@ -10,11 +10,11 @@ All screenshots below are rendered directly from the original MIT-licensed OpenG
 
 | **Flying Between Mountains** | **Black Hole** |
 | :---: | :---: |
-| ![Flying Between Mountains](docs/screenshots/flying-mountains.png) | ![Black Hole](docs/screenshots/black-hole.png) |
+| ![Flying Between Mountains](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@5b746a0/docs/screenshots/flying-mountains.png) | ![Black Hole](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@5b746a0/docs/screenshots/black-hole.png) |
 | **Layer 2: Black Hole + Star Swarm** | **Layer 2: Milky Way + Chomp Circuit** |
-| ![Layered Black Hole + Star Swarm](docs/screenshots/layered-black-hole-star-swarm.png) | ![Layered Milky Way + Chomp Circuit](docs/screenshots/layered-milky-way-chomp.png) |
+| ![Layered Black Hole + Star Swarm](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@5b746a0/docs/screenshots/layered-black-hole-star-swarm.png) | ![Layered Milky Way + Chomp Circuit](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@5b746a0/docs/screenshots/layered-milky-way-chomp.png) |
 | **Milky Way** | **Synth Runner** |
-| ![Milky Way](docs/screenshots/milky-way.png) | ![Synth Runner](docs/screenshots/synth-runner.png) |
+| ![Milky Way](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@5b746a0/docs/screenshots/milky-way.png) | ![Synth Runner](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@5b746a0/docs/screenshots/synth-runner.png) |
 
 ## Highlights
 
