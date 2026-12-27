@@ -136,6 +136,25 @@ public final class ProjectMOpenGLView: NSOpenGLView {
 
     public override func reshape() {
         super.reshape()
+        syncBackingViewport()
+    }
+
+    public override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        openGLContext?.update()
+        syncBackingViewport()
+    }
+
+    /// Re-locks CVDisplayLink pacing to the display currently hosting this OpenGL view (e.g. 60Hz projector vs 120Hz MacBook).
+    public func updateDisplayLink(for screen: NSScreen?) {
+        guard let link = displayLink,
+              let screenNumber = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+            return
+        }
+        CVDisplayLinkSetCurrentCGDisplay(link, CGDirectDisplayID(screenNumber.uint32Value))
+    }
+
+    private func syncBackingViewport() {
         let backing = convertToBacking(bounds)
         let w = max(64, Int(backing.width))
         let h = max(64, Int(backing.height))

@@ -11,6 +11,18 @@ public struct VisualizerHUDView: View {
     }
 
     public var body: some View {
+        Group {
+            if controller.isDJModeActive {
+                djConsoleLayout
+            } else {
+                overlayLayout
+            }
+        }
+        .preferredColorScheme(.dark)
+        .animation(.easeOut(duration: 0.18), value: controller.isControlsExpanded)
+    }
+
+    private var overlayLayout: some View {
         ZStack(alignment: .topTrailing) {
             Color.clear
 
@@ -27,8 +39,154 @@ public struct VisualizerHUDView: View {
             }
             .padding(14)
         }
-        .preferredColorScheme(.dark)
-        .animation(.easeOut(duration: 0.18), value: controller.isControlsExpanded)
+    }
+
+    // MARK: - Dedicated DJ Console Layout (Primary Screen Only)
+
+    private var djConsoleLayout: some View {
+        VStack(spacing: 0) {
+            djConsoleHeader
+            Divider().opacity(0.35)
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 12) {
+                    analyzerSection
+                    Divider().opacity(0.25)
+                    audioSourceSection
+                    Divider().opacity(0.25)
+                    overlayLayerSection
+                    Divider().opacity(0.25)
+                    tuningSection
+                    Divider().opacity(0.25)
+                    cycleAndPresetsSection(presetListMinHeight: 160, presetListMaxHeight: 280)
+                }
+                .padding(14)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var djConsoleHeader: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            // Live external display banner + Exit DJ button
+            HStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 7, height: 7)
+                        .shadow(color: Color.green.opacity(0.8), radius: 3)
+                    Text("LIVE ON")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.green)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.green.opacity(0.16), in: Capsule())
+
+                if controller.externalDisplays.count > 1 {
+                    Picker("Audience Display", selection: Binding<UInt32>(
+                        get: { controller.selectedExternalDisplayID ?? controller.externalDisplays[0].id },
+                        set: { controller.selectExternalDisplay($0) }
+                    )) {
+                        ForEach(controller.externalDisplays) { display in
+                            Text(display.name).tag(display.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .controlSize(.small)
+                } else {
+                    Text(controller.activeAudienceDisplayName ?? "External Display")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                Spacer(minLength: 4)
+
+                Text("\(Int(controller.fps.rounded())) FPS")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+
+                Button {
+                    controller.setDJMode(false)
+                } label: {
+                    Label("Exit DJ", systemImage: "rectangle.compress.vertical")
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.purple.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .help("Return visuals & HUD to single window (D)")
+            }
+
+            // Now playing preset + transport controls
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(controller.hasAudioSignal ? Color.green : Color.orange)
+                    .frame(width: 8, height: 8)
+                    .shadow(color: (controller.hasAudioSignal ? Color.green : Color.orange).opacity(0.8), radius: 4)
+
+                Text(library.currentPreset?.name ?? "No Presets Loaded")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                if let overlay = controller.activeOverlayPreset {
+                    Text("+ \(overlay.name)")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.cyan)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.cyan.opacity(0.18), in: Capsule())
+                        .lineLimit(1)
+                }
+
+                Button {
+                    library.toggleFavorite()
+                } label: {
+                    Image(systemName: library.isCurrentFavorite ? "star.fill" : "star")
+                        .foregroundStyle(library.isCurrentFavorite ? .yellow : .secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Favorite Preset (S)")
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 5) {
+                    iconButton("backward.fill", help: "Previous Preset (←)") {
+                        controller.previousPreset()
+                    }
+                    Button {
+                        controller.toggleLock()
+                    } label: {
+                        Label(
+                            controller.isLocked ? "Stay" : "Cycle",
+                            systemImage: controller.isLocked ? "lock.fill" : "repeat"
+                        )
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(controller.isLocked ? Color.purple.opacity(0.65) : Color.white.opacity(0.12))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Toggle Stay on Current vs Auto-Cycle (Space / L)")
+
+                    iconButton("forward.fill", help: "Next Preset (→)") {
+                        controller.nextPreset()
+                    }
+                    iconButton("shuffle", help: "Random Preset (R)") {
+                        controller.randomPreset()
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(Color.black.opacity(0.28))
     }
 
     // MARK: - Top Floating Pill
@@ -105,6 +263,23 @@ public struct VisualizerHUDView: View {
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(.secondary)
 
+            if controller.isDJModeAvailable {
+                Button {
+                    controller.toggleDJMode()
+                } label: {
+                    Label("DJ Mode", systemImage: "display.2")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(Color.green.opacity(0.28))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Send visuals to \(controller.activeAudienceDisplayName ?? "external screen") and keep controls here (D)")
+            }
+
             Button {
                 controller.toggleSettingsPanel()
             } label: {
@@ -142,13 +317,15 @@ public struct VisualizerHUDView: View {
             VStack(alignment: .leading, spacing: 11) {
                 analyzerSection
                 Divider().opacity(0.25)
+                djDisplaySection
+                Divider().opacity(0.25)
                 audioSourceSection
                 Divider().opacity(0.25)
                 overlayLayerSection
                 Divider().opacity(0.25)
                 tuningSection
                 Divider().opacity(0.25)
-                cycleAndPresetsSection
+                cycleAndPresetsSection(presetListMinHeight: 110, presetListMaxHeight: 155)
             }
             .padding(14)
         }
@@ -160,6 +337,59 @@ public struct VisualizerHUDView: View {
                 .strokeBorder(.white.opacity(0.15), lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.55), radius: 18, y: 6)
+    }
+
+    // MARK: - DJ Dual-Screen Setup
+
+    private var djDisplaySection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Label("DJ DUAL-SCREEN", systemImage: "display.2")
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(0.8)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if controller.isDJModeAvailable {
+                    Button("Enter DJ Mode") {
+                        controller.setDJMode(true)
+                    }
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .controlSize(.mini)
+                    .help("Visuals full-bleed on external display, controls private here (D)")
+                } else {
+                    Text("Connect 2nd display")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            if controller.isDJModeAvailable {
+                HStack(spacing: 8) {
+                    Text("Audience")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    if controller.externalDisplays.count > 1 {
+                        Picker("Audience Display", selection: Binding<UInt32>(
+                            get: { controller.selectedExternalDisplayID ?? controller.externalDisplays[0].id },
+                            set: { controller.selectExternalDisplay($0) }
+                        )) {
+                            ForEach(controller.externalDisplays) { display in
+                                Text(display.name).tag(display.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                    } else {
+                        Text(controller.activeAudienceDisplayName ?? "External Display")
+                            .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Layer 2 Overlay Blending
@@ -492,7 +722,7 @@ public struct VisualizerHUDView: View {
 
     // MARK: - Cycling & Preset Browser
 
-    private var cycleAndPresetsSection: some View {
+    private func cycleAndPresetsSection(presetListMinHeight: CGFloat, presetListMaxHeight: CGFloat) -> some View {
         let filtered = library.filteredPresets(query: controller.searchQuery)
         return VStack(alignment: .leading, spacing: 7) {
             HStack {
@@ -599,10 +829,12 @@ public struct VisualizerHUDView: View {
                     }
                 }
             }
-            .frame(minHeight: 110, maxHeight: 155)
+            .frame(minHeight: presetListMinHeight, maxHeight: presetListMaxHeight)
             .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 8))
 
-            Text("Keys: C Controls · O Overlay · H HUD · Space Stay/Cycle · ←/→ · F Full")
+            Text(controller.isDJModeActive
+                 ? "Keys: D Exit DJ · O Overlay · Space Stay/Cycle · ←/→ · R Random · S Star"
+                 : "Keys: C Controls · D DJ · O Overlay · H HUD · Space Stay/Cycle · ←/→ · F Full")
                 .font(.system(size: 9.5))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)

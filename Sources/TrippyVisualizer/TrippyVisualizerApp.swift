@@ -1,5 +1,18 @@
 import AppKit
+import AudioDSP
 import SwiftUI
+
+/// Visual canvas window that bypasses AppKit's menu-bar frame clamping while presenting borderless DJ output
+/// on an external display, while behaving identically to a normal titled window in single-screen mode.
+private final class VisualCanvasWindow: NSWindow {
+    var allowsBorderlessFullScreenFrame = false
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        allowsBorderlessFullScreenFrame ? frameRect : super.constrainFrameRect(frameRect, to: screen)
+    }
+}
 
 /// Transparent borderless child window that hosts the SwiftUI vibrancy HUD directly over the OpenGL canvas.
 /// Transparent regions automatically pass clicks through on macOS; interactive HUD controls remain clickable.
@@ -10,12 +23,20 @@ private final class HUDOverlayWindow: NSWindow {
 
 @MainActor
 @main
-final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private var mainWindow: NSWindow!
+final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+    private var mainWindow: VisualCanvasWindow!
     private var hudWindow: HUDOverlayWindow!
+    private var hudHostingView: NSHostingView<VisualizerHUDView>!
+    private var djConsoleWindow: NSWindow?
     private var glView: ProjectMOpenGLView!
     private let controller = VisualizerController()
     private var keyMonitor: Any?
+    private var screenObserver: NSObjectProtocol?
+
+    private var isPresentingDJMode = false
+    private var pendingDJResolution: DisplayLayoutResolution?
+    private var preDJWindowFrame: NSRect?
+    private var savedDJConsoleFrame: NSRect?
 
     static func main() {
         let app = NSApplication.shared
@@ -33,6 +54,7 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
         setupMenus()
         setupWindows()
         setupKeyboardShortcuts()
+        setupDisplayObserver()
 
         controller.start()
         NSApp.activate(ignoringOtherApps: true)
@@ -42,6 +64,10 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
         if let monitor = keyMonitor {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
+        }
+        if let observer = screenObserver {
+            NotificationCenter.default.removeObserver(observer)
+            screenObserver = nil
         }
         controller.stop()
         glView?.shutdown()
@@ -55,18 +81,15 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func setupWindows() {
         let initialRect = NSRect(x: 0, y: 0, width: 1280, height: 800)
-        mainWindow = NSWindow(
+        mainWindow = VisualCanvasWindow(
             contentRect: initialRect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        mainWindow.title = "Trippy Visualizer"
-        mainWindow.titleVisibility = .hidden
-        mainWindow.titlebarAppearsTransparent = true
+        applyStandardVisualWindowStyle(mainWindow)
         mainWindow.backgroundColor = .black
         mainWindow.appearance = NSAppearance(named: .darkAqua)
-        mainWindow.collectionBehavior = [.fullScreenPrimary]
         mainWindow.minSize = NSSize(width: 640, height: 420)
         mainWindow.delegate = self
         mainWindow.center()
@@ -94,24 +117,46 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
         hudWindow.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
 
         let hudView = VisualizerHUDView(controller: controller)
-        let hostingView = NSHostingView(rootView: hudView)
-        hostingView.frame = NSRect(origin: .zero, size: overlayFrame.size)
-        hostingView.autoresizingMask = [.width, .height]
-        hudWindow.contentView = hostingView
+        hudHostingView = NSHostingView(rootView: hudView)
+        hudHostingView.frame = NSRect(origin: .zero, size: overlayFrame.size)
+        hudHostingView.autoresizingMask = [.width, .height]
+        hudWindow.contentView = hudHostingView
 
         controller.onHUDVisibilityChanged = { [weak self] visible in
             self?.setHUDVisible(visible)
         }
         controller.onToggleFullscreen = { [weak self] in
-            self?.mainWindow.toggleFullScreen(nil)
+            self?.toggleMainWindowFullscreen()
+        }
+        controller.onDisplayLayoutChanged = { [weak self] resolution in
+            self?.applyDisplayLayout(resolution)
         }
 
         mainWindow.makeKeyAndOrderFront(nil)
         mainWindow.addChildWindow(hudWindow, ordered: .above)
         syncHUDFrame()
+        glView.updateDisplayLink(for: mainWindow.screen)
+    }
+
+    private func applyStandardVisualWindowStyle(_ window: VisualCanvasWindow) {
+        window.allowsBorderlessFullScreenFrame = false
+        window.level = .normal
+        window.collectionBehavior = [.fullScreenPrimary]
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.title = "Trippy Visualizer"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.hasShadow = true
+        window.isMovable = true
+    }
+
+    private func toggleMainWindowFullscreen() {
+        guard !isPresentingDJMode else { return }
+        mainWindow.toggleFullScreen(nil)
     }
 
     private func setHUDVisible(_ visible: Bool) {
+        guard !isPresentingDJMode else { return }
         if visible {
             syncHUDFrame()
             if hudWindow.parent == nil {
@@ -125,35 +170,230 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func syncHUDFrame() {
-        guard let mainWindow, let hudWindow else { return }
+        guard !isPresentingDJMode, let mainWindow, let hudWindow else { return }
         let layoutRect = mainWindow.contentLayoutRect
         let screenRect = mainWindow.convertToScreen(layoutRect)
         hudWindow.setFrame(screenRect, display: true)
     }
 
+    // MARK: - Multi-Display & DJ Mode Management
+
+    private func setupDisplayObserver() {
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshDisplays()
+            }
+        }
+        refreshDisplays()
+    }
+
+    private func refreshDisplays() {
+        let descriptors: [DisplayDescriptor] = NSScreen.screens.enumerated().compactMap { index, screen in
+            guard let id = Self.displayID(for: screen) else { return nil }
+            return DisplayDescriptor(
+                id: id,
+                name: screen.localizedName,
+                frame: screen.frame,
+                isPrimary: index == 0
+            )
+        }
+        controller.updateConnectedDisplays(descriptors)
+    }
+
+    private static func displayID(for screen: NSScreen) -> UInt32? {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+
+    private func screen(for displayID: UInt32) -> NSScreen? {
+        NSScreen.screens.first { Self.displayID(for: $0) == displayID }
+    }
+
+    private func applyDisplayLayout(_ resolution: DisplayLayoutResolution) {
+        switch resolution.plan {
+        case .dualScreenDJ(let visualDescriptor, let controlDescriptor):
+            guard let visualScreen = screen(for: visualDescriptor.id),
+                  let controlScreen = screen(for: controlDescriptor.id) else {
+                exitDJMode(restoringTo: NSScreen.screens.first)
+                return
+            }
+
+            // Changing styleMask on a native Spaces-fullscreen window corrupts AppKit state; exit native fullscreen first.
+            if mainWindow.styleMask.contains(.fullScreen) {
+                pendingDJResolution = resolution
+                mainWindow.removeChildWindow(hudWindow)
+                hudWindow.orderOut(nil)
+                mainWindow.toggleFullScreen(nil)
+                return
+            }
+            pendingDJResolution = nil
+
+            enterOrUpdateDJMode(visualScreen: visualScreen, controlScreen: controlScreen)
+
+        case .singleScreen(let visualDescriptor):
+            let wasPending = pendingDJResolution != nil
+            pendingDJResolution = nil
+            if isPresentingDJMode {
+                let targetScreen = visualDescriptor.flatMap { screen(for: $0.id) } ?? NSScreen.screens.first
+                exitDJMode(restoringTo: targetScreen)
+            } else if wasPending {
+                setHUDVisible(controller.isHUDVisible)
+            }
+        }
+    }
+
+    private func enterOrUpdateDJMode(visualScreen: NSScreen, controlScreen: NSScreen) {
+        let wasInDJMode = isPresentingDJMode
+        if !wasInDJMode {
+            preDJWindowFrame = mainWindow.frame
+            mainWindow.removeChildWindow(hudWindow)
+            hudWindow.orderOut(nil)
+            hudWindow.contentView = nil
+            isPresentingDJMode = true
+        }
+
+        if mainWindow.isMiniaturized {
+            mainWindow.deminiaturize(nil)
+        }
+        // Borderless full-bleed audience window avoids Spaces blackout when "Displays have separate Spaces" is off
+        // and covers the secondary menu bar cleanly without stealing the MacBook desktop or Space.
+        mainWindow.allowsBorderlessFullScreenFrame = true
+        mainWindow.styleMask = [.borderless]
+        mainWindow.hasShadow = false
+        mainWindow.isMovable = false
+        mainWindow.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 1)
+        mainWindow.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        mainWindow.setFrame(visualScreen.frame, display: true)
+        mainWindow.orderFront(nil)
+        glView.updateDisplayLink(for: visualScreen)
+
+        let console = ensureDJConsoleWindow(on: controlScreen)
+        if console.contentView !== hudHostingView {
+            hudHostingView.frame = NSRect(origin: .zero, size: console.contentLayoutRect.size)
+            console.contentView = hudHostingView
+        }
+        if !wasInDJMode {
+            let consoleFrame = DisplayLayoutEngine.clampedFrame(
+                savedDJConsoleFrame,
+                within: controlScreen.visibleFrame,
+                defaultSize: CGSize(width: 440, height: 760)
+            )
+            console.setFrame(consoleFrame, display: true)
+        } else {
+            let clamped = DisplayLayoutEngine.clampedFrame(
+                console.frame,
+                within: controlScreen.visibleFrame,
+                defaultSize: CGSize(width: 440, height: 760)
+            )
+            if clamped != console.frame {
+                console.setFrame(clamped, display: true)
+            }
+        }
+        console.makeKeyAndOrderFront(nil)
+    }
+
+    private func exitDJMode(restoringTo primaryScreen: NSScreen?) {
+        guard isPresentingDJMode else { return }
+        isPresentingDJMode = false
+
+        if let console = djConsoleWindow {
+            savedDJConsoleFrame = console.frame
+            console.contentView = nil
+            console.orderOut(nil)
+        }
+
+        applyStandardVisualWindowStyle(mainWindow)
+        if let visible = primaryScreen?.visibleFrame {
+            let restored = DisplayLayoutEngine.clampedFrame(
+                preDJWindowFrame,
+                within: visible,
+                defaultSize: CGSize(width: 1280, height: 800)
+            )
+            mainWindow.setFrame(restored, display: true)
+        } else if let saved = preDJWindowFrame {
+            mainWindow.setFrame(saved, display: true)
+        }
+        mainWindow.makeKeyAndOrderFront(nil)
+        glView.updateDisplayLink(for: mainWindow.screen)
+
+        hudHostingView.frame = NSRect(origin: .zero, size: mainWindow.contentLayoutRect.size)
+        hudWindow.contentView = hudHostingView
+        setHUDVisible(controller.isHUDVisible)
+    }
+
+    private func ensureDJConsoleWindow(on screen: NSScreen) -> NSWindow {
+        if let existing = djConsoleWindow {
+            return existing
+        }
+        let initialFrame = DisplayLayoutEngine.clampedFrame(
+            savedDJConsoleFrame,
+            within: screen.visibleFrame,
+            defaultSize: CGSize(width: 440, height: 760)
+        )
+        let window = NSWindow(
+            contentRect: initialFrame,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Trippy Visualizer — DJ Console"
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = .windowBackgroundColor
+        window.minSize = NSSize(width: 390, height: 540)
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        djConsoleWindow = window
+        return window
+    }
+
     // MARK: - NSWindowDelegate
 
     func windowDidResize(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === mainWindow else { return }
         syncHUDFrame()
     }
 
     func windowDidMove(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === mainWindow else { return }
         syncHUDFrame()
     }
 
     func windowDidChangeScreen(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === mainWindow else { return }
         syncHUDFrame()
+        glView.updateDisplayLink(for: mainWindow.screen)
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === mainWindow else { return }
         syncHUDFrame()
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
-        syncHUDFrame()
+        guard (notification.object as? NSWindow) === mainWindow else { return }
+        if let pending = pendingDJResolution {
+            pendingDJResolution = nil
+            applyDisplayLayout(pending)
+        } else {
+            syncHUDFrame()
+        }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if sender === djConsoleWindow {
+            // Closing the DJ Console exits DJ Mode instead of stranding the borderless audience window.
+            controller.setDJMode(false)
+            return false
+        }
+        return true
     }
 
     func windowWillClose(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === mainWindow else { return }
+        djConsoleWindow?.orderOut(nil)
         glView?.shutdown()
     }
 
@@ -210,6 +450,9 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
             case "c":
                 self.controller.toggleSettingsPanel()
                 return nil
+            case "d":
+                self.controller.toggleDJMode()
+                return nil
             case "o":
                 self.controller.cycleOverlay()
                 return nil
@@ -217,7 +460,7 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
                 self.controller.toggleHUD()
                 return nil
             case "f":
-                self.mainWindow.toggleFullScreen(nil)
+                self.toggleMainWindowFullscreen()
                 return nil
             case "s":
                 self.controller.presetLibrary.toggleFavorite()
@@ -259,6 +502,8 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(makeItem("Show / Hide Settings Panel", #selector(menuToggleSettings), ","))
         viewMenu.addItem(makeItem("Show / Hide Entire HUD", #selector(menuToggleHUD), "h"))
+        viewMenu.addItem(.separator())
+        viewMenu.addItem(makeItem("DJ Dual-Screen Mode", #selector(menuToggleDJMode), "d"))
         let fsItem = makeItem("Toggle Fullscreen", #selector(menuToggleFullscreen), "f")
         fsItem.keyEquivalentModifierMask = [.command, .control]
         viewMenu.addItem(fsItem)
@@ -266,6 +511,21 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
         mainMenu.addItem(viewItem)
 
         NSApp.mainMenu = mainMenu
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(menuToggleDJMode):
+            menuItem.state = controller.isDJModeActive ? .on : .off
+            menuItem.title = controller.isDJModeAvailable
+                ? "DJ Dual-Screen Mode"
+                : "DJ Dual-Screen Mode (Requires 2nd Display)"
+            return controller.isDJModeAvailable
+        case #selector(menuToggleSettings), #selector(menuToggleHUD), #selector(menuToggleFullscreen):
+            return !controller.isDJModeActive
+        default:
+            return true
+        }
     }
 
     private func makeItem(_ title: String, _ action: Selector, _ key: String) -> NSMenuItem {
@@ -283,5 +543,6 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
     @objc private func menuToggleLock() { controller.toggleLock() }
     @objc private func menuToggleSettings() { controller.toggleSettingsPanel() }
     @objc private func menuToggleHUD() { controller.toggleHUD() }
-    @objc private func menuToggleFullscreen() { mainWindow.toggleFullScreen(nil) }
+    @objc private func menuToggleDJMode() { controller.toggleDJMode() }
+    @objc private func menuToggleFullscreen() { toggleMainWindowFullscreen() }
 }
