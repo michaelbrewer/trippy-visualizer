@@ -160,6 +160,7 @@ public final class VisualizerController: ObservableObject {
 
     private var songQueueEngine: SongQueueEngine
     private var setlistDeck: SetlistDeckEngine
+    private var cachedBundledOverlayOptions: [PresetItem] = []
     private var isCapturePausedForLocalSetlist = false
     private var connectedDisplays: [DisplayDescriptor] = []
     private var preferredExternalDisplayID: CGDirectDisplayID?
@@ -191,18 +192,8 @@ public final class VisualizerController: ObservableObject {
             self.preferredExternalDisplayID = CGDirectDisplayID(savedDisplay.uint32Value)
         }
 
-        let savedAutoSwitch: SongAutoSwitchMode
-        if let rawMode = defaults.string(forKey: "tv.autoSwitchMode"),
-           let parsed = SongAutoSwitchMode(rawValue: rawMode) {
-            savedAutoSwitch = parsed
-        } else {
-            let savedAdvanceQueue = defaults.object(forKey: "tv.advanceQueueOnTrackChange") as? Bool ?? true
-            let savedSwitchEveryTrack = defaults.object(forKey: "tv.switchOnEveryTrack") as? Bool ?? false
-            savedAutoSwitch = SongAutoSwitchMode.from(
-                advanceQueue: savedAdvanceQueue,
-                everySong: savedSwitchEveryTrack
-            )
-        }
+        let savedAutoSwitch = defaults.string(forKey: "tv.autoSwitchMode")
+            .flatMap(SongAutoSwitchMode.init(rawValue:)) ?? .popVisualQueue
         let savedSongRules = SongQueueEngine.loadRules(from: defaults)
         let savedSetlist = SetlistDeckEngine.loadEntries(from: defaults)
         self.autoSwitchMode = savedAutoSwitch
@@ -232,6 +223,7 @@ public final class VisualizerController: ObservableObject {
         self.setlistPlayer.onTrackFinished = { [weak self] in
             self?.handleLocalSetlistTrackFinished()
         }
+        refreshBundledOverlayCache()
         refreshInputDevices()
     }
 
@@ -260,12 +252,22 @@ public final class VisualizerController: ObservableObject {
         captureManager.start(source: audioSource)
     }
 
+    public func selectAudioSource(_ source: AudioSourceKind) {
+        let wasLocalSetlist = setlistPlayer.isPlaying || isCapturePausedForLocalSetlist
+        if audioSource != source {
+            audioSource = source
+        } else if wasLocalSetlist {
+            stopLocalSetlistPlayback(resumeCapture: false)
+            restartAudioCapture()
+        }
+    }
+
     public func switchToDefaultMic() {
         refreshInputDevices()
         if let defaultID = AudioCaptureManager.defaultInputDeviceID() {
-            audioSource = .inputDevice(defaultID)
+            selectAudioSource(.inputDevice(defaultID))
         } else if let first = inputDevices.first {
-            audioSource = .inputDevice(first.id)
+            selectAudioSource(.inputDevice(first.id))
         }
     }
 
@@ -381,6 +383,7 @@ public final class VisualizerController: ObservableObject {
         panel.prompt = "Load Presets"
         if panel.runModal() == .OK, let url = panel.url {
             presetLibrary.loadFolder(url, persist: true)
+            refreshBundledOverlayCache()
             syncTextureSearchPaths()
             if let first = presetLibrary.currentPreset {
                 loadPreset(first, smooth: false)
@@ -390,6 +393,7 @@ public final class VisualizerController: ObservableObject {
 
     public func resetToBundledPresets() {
         presetLibrary.resetToBundledPresets()
+        refreshBundledOverlayCache()
         syncTextureSearchPaths()
         if let first = presetLibrary.currentPreset {
             loadPreset(first, smooth: false)
@@ -403,8 +407,17 @@ public final class VisualizerController: ObservableObject {
     public var overlayOptions: [PresetItem] {
         var result = presetLibrary.presets.filter { $0.kind == .customShader }
         var seenNames = Set(result.map { $0.name })
+        for item in cachedBundledOverlayOptions where !seenNames.contains(item.name) {
+            result.append(item)
+            seenNames.insert(item.name)
+        }
+        return result
+    }
 
-        // Keep bundled Custom/*.glsl (and optional local-only Local/*.glsl) available for Layer 2
+    private func refreshBundledOverlayCache() {
+        // Keep bundled Custom/*.glsl (and optional local-only Local/*.glsl) cached without hitting disk on HUD redraws
+        var items: [PresetItem] = []
+        var seen = Set<String>()
         if let bundledDir = PresetLibrary.locateBundledPresetsDirectory() {
             for subdir in ["Custom", "Local"] {
                 let dir = bundledDir.appendingPathComponent(subdir)
@@ -413,14 +426,14 @@ public final class VisualizerController: ObservableObject {
                         .filter { $0.pathExtension.lowercased() == "glsl" }
                         .map { PresetItem(url: $0) }
                         .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-                    for item in bundled where !seenNames.contains(item.name) {
-                        result.append(item)
-                        seenNames.insert(item.name)
+                    for item in bundled where !seen.contains(item.name) {
+                        items.append(item)
+                        seen.insert(item.name)
                     }
                 }
             }
         }
-        return result
+        cachedBundledOverlayOptions = items
     }
 
     public var activeOverlayPreset: PresetItem? {
@@ -524,9 +537,7 @@ public final class VisualizerController: ObservableObject {
     }
 
     public func toggleMediaPlayPause() {
-        if isLocalSetlistPlaybackSelected {
-            toggleSetlistPlayPause()
-        } else if songsPanelMode == .setlist && activeSetlistEntry != nil {
+        if topBarMediaInfo?.isLocalSetlist == true {
             toggleSetlistPlayPause()
         } else {
             nowPlayingMonitor.sendTransportCommand(.playPause)
@@ -534,7 +545,7 @@ public final class VisualizerController: ObservableObject {
     }
 
     public func nextMediaTrack() {
-        if isLocalSetlistPlaybackSelected || (songsPanelMode == .setlist && !setlistEntries.isEmpty) {
+        if topBarMediaInfo?.isLocalSetlist == true {
             nextSetlistTrack()
         } else {
             nowPlayingMonitor.sendTransportCommand(.nextTrack)
@@ -542,7 +553,7 @@ public final class VisualizerController: ObservableObject {
     }
 
     public func previousMediaTrack() {
-        if isLocalSetlistPlaybackSelected || (songsPanelMode == .setlist && !setlistEntries.isEmpty) {
+        if topBarMediaInfo?.isLocalSetlist == true {
             previousSetlistTrack()
         } else {
             nowPlayingMonitor.sendTransportCommand(.previousTrack)
@@ -592,12 +603,15 @@ public final class VisualizerController: ObservableObject {
             case .localFile:
                 if let path = entry.filePath, setlistPlayer.activeFilePath == path {
                     pauseCaptureForLocalSetlist()
-                    setlistPlayer.resume()
+                    if !setlistPlayer.resume() {
+                        setlistStatusMessage = setlistPlayer.lastError ?? "Could not resume \(entry.title)"
+                        resumeCaptureAfterLocalSetlist()
+                    }
                 } else if let idx = activeSetlistIndex {
                     playSetlistEntry(index: idx)
                 }
             case .appleMusic:
-                nowPlayingMonitor.sendTransportCommand(.playPause)
+                nowPlayingMonitor.sendTransportCommand(.playPause, preferredPlayer: .appleMusic)
             }
         } else if !setlistEntries.isEmpty {
             playSetlistEntry(index: 0)
@@ -934,7 +948,5 @@ public final class VisualizerController: ObservableObject {
         defaults.set(overlayBlendMode.rawValue, forKey: "tv.overlayBlendMode")
         defaults.set(overlayOpacity, forKey: "tv.overlayOpacity")
         defaults.set(autoSwitchMode.rawValue, forKey: "tv.autoSwitchMode")
-        defaults.set(autoSwitchMode.advanceQueueOnTrackChange, forKey: "tv.advanceQueueOnTrackChange")
-        defaults.set(autoSwitchMode.switchOnEveryTrack, forKey: "tv.switchOnEveryTrack")
     }
 }

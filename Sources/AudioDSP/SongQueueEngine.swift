@@ -27,17 +27,12 @@ public struct NowPlayingTrack: Equatable, Hashable, Codable, Sendable {
 
     /// Normalized track key (`artist - title`, or `title` if artist is unavailable) for matching and deduplication.
     public var normalizedKey: String {
-        let normArtist = SongQueueEngine.normalize(artist)
-        let normTitle = SongQueueEngine.normalize(title)
-        if !normArtist.isEmpty && !normTitle.isEmpty {
-            return "\(normArtist) - \(normTitle)"
-        }
-        return normTitle.isEmpty ? normArtist : normTitle
+        SongQueueEngine.trackKey(title: title, artist: artist)
     }
 
     /// Human-readable display label (`Track — Artist`).
     public var displayTitle: String {
-        artist.isEmpty ? title : "\(title) — \(artist)"
+        SongQueueEngine.displayTitle(title: title, artist: artist)
     }
 
     /// Default exact-song query stored when pinning a visual to this track.
@@ -199,6 +194,19 @@ public struct SongQueueEngine: Equatable, Sendable {
             .lowercased()
             .split(whereSeparator: { $0.isWhitespace })
             .joined(separator: " ")
+    }
+
+    public static func trackKey(title: String, artist: String) -> String {
+        let normArtist = normalize(artist)
+        let normTitle = normalize(title)
+        if !normArtist.isEmpty && !normTitle.isEmpty {
+            return "\(normArtist) - \(normTitle)"
+        }
+        return normTitle.isEmpty ? normArtist : normTitle
+    }
+
+    public static func displayTitle(title: String, artist: String) -> String {
+        artist.isEmpty ? title : "\(title) — \(artist)"
     }
 
     /// Finds the highest-priority saved rule matching `track`:
@@ -418,16 +426,56 @@ public struct SetlistEntry: Identifiable, Codable, Equatable, Hashable, Sendable
     }
 
     public var displayTitle: String {
-        artist.isEmpty ? title : "\(title) — \(artist)"
+        SongQueueEngine.displayTitle(title: title, artist: artist)
     }
 
     public var normalizedKey: String {
-        let normArtist = SongQueueEngine.normalize(artist)
-        let normTitle = SongQueueEngine.normalize(title)
-        if !normArtist.isEmpty && !normTitle.isEmpty {
-            return "\(normArtist) - \(normTitle)"
+        SongQueueEngine.trackKey(title: title, artist: artist)
+    }
+
+    /// Parses `"Artist - Title"` from a filename stem cleanly, falling back to `(stem, "")`.
+    public static func parseFilenameMetadata(stem: String) -> (title: String, artist: String) {
+        let trimmedStem = stem.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmedStem.components(separatedBy: " - ")
+        if parts.count >= 2 {
+            let artist = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = parts.dropFirst().joined(separator: " - ").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !artist.isEmpty && !title.isEmpty {
+                return (title, artist)
+            }
         }
-        return normTitle.isEmpty ? normArtist : normTitle
+        return (trimmedStem, "")
+    }
+
+    /// Parses `\u{1E}`-delimited Apple Music playlist script lines (`persistentID␞title␞artist␞duration`).
+    public static func parseAppleMusicTracksOutput(
+        _ raw: String,
+        defaultBasePreset: String,
+        defaultOverlayPreset: String? = nil
+    ) -> [SetlistEntry] {
+        var entries: [SetlistEntry] = []
+        for line in raw.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let parts = trimmed.components(separatedBy: "\u{1E}")
+            guard parts.count >= 2 else { continue }
+            let pid = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !pid.isEmpty, !title.isEmpty else { continue }
+            let artist = parts.count > 2 ? parts[2].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            let duration = parts.count > 3 ? Double(parts[3].trimmingCharacters(in: .whitespacesAndNewlines)) : nil
+
+            entries.append(SetlistEntry(
+                title: title,
+                artist: artist,
+                durationSeconds: duration,
+                source: .appleMusic,
+                appleMusicPersistentID: pid,
+                basePresetName: defaultBasePreset,
+                overlayPresetName: defaultOverlayPreset
+            ))
+        }
+        return entries
     }
 }
 
@@ -534,20 +582,30 @@ public struct SetlistDeckEngine: Equatable, Sendable {
         activeIndex = nil
     }
 
-    /// Returns the index of an Apple Music entry matching `track`, preferring the next track after `activeIndex`.
+    /// Returns the index of an Apple Music entry matching `track`.
+    /// Checks `activeIndex` first (preserving duplicate tracks), then `activeIndex + 1`, then any entry.
+    /// When both track and entry include an artist, requires full `artist - title` match to avoid cross-artist collisions.
     public func matchingAppleMusicIndex(for track: NowPlayingTrack) -> Int? {
         guard track.source == "Apple Music" else { return nil }
         let key = track.normalizedKey
         let normTitle = SongQueueEngine.normalize(track.title)
+        let normArtist = SongQueueEngine.normalize(track.artist)
         guard !key.isEmpty || !normTitle.isEmpty else { return nil }
 
         let matches: (SetlistEntry) -> Bool = { entry in
             guard entry.source == .appleMusic else { return false }
+            let entryArtist = SongQueueEngine.normalize(entry.artist)
+            if !normArtist.isEmpty && !entryArtist.isEmpty {
+                return entry.normalizedKey == key
+            }
             if !key.isEmpty && entry.normalizedKey == key { return true }
             return !normTitle.isEmpty && SongQueueEngine.normalize(entry.title) == normTitle
         }
 
         if let current = activeIndex {
+            if entries.indices.contains(current), matches(entries[current]) {
+                return current
+            }
             let nextIdx = current + 1
             if entries.indices.contains(nextIdx), matches(entries[nextIdx]) {
                 return nextIdx

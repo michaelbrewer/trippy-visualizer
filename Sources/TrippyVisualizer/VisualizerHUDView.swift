@@ -422,7 +422,7 @@ public struct VisualizerHUDView: View {
                             Text("Waiting for Apple Music or Spotify")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(.secondary)
-                            Text("YouTube/browser audio reacts live via System Audio — or use Setlist Player for local files.")
+                            Text("Browser tabs (YouTube/SoundCloud) react live via System Audio, but macOS hides browser track titles — use Setlist Player for local files or Apple Music.")
                                 .font(.system(size: 9.5))
                                 .foregroundStyle(.secondary.opacity(0.85))
                                 .fixedSize(horizontal: false, vertical: true)
@@ -833,10 +833,22 @@ public struct VisualizerHUDView: View {
                             )
                     )
                 } else {
+                    let customPresets = library.presets.filter { $0.kind == .customShader }
+                    let favoritePresets = library.presets.filter { library.favorites.contains($0.name) && $0.kind != .customShader }
+                    let sampleMilkPresets = Array(library.presets.filter { $0.kind == .milkdrop }.prefix(40))
+                    let overlayChoices = controller.overlayOptions
+
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 6) {
                             ForEach(Array(controller.setlistEntries.enumerated()), id: \.element.id) { idx, entry in
-                                setlistEntryRow(entry: entry, index: idx)
+                                setlistEntryRow(
+                                    entry: entry,
+                                    index: idx,
+                                    customPresets: customPresets,
+                                    favoritePresets: favoritePresets,
+                                    sampleMilkPresets: sampleMilkPresets,
+                                    overlayChoices: overlayChoices
+                                )
                             }
                         }
                     }
@@ -849,11 +861,15 @@ public struct VisualizerHUDView: View {
         }
     }
 
-    private func setlistEntryRow(entry: SetlistEntry, index: Int) -> some View {
+    private func setlistEntryRow(
+        entry: SetlistEntry,
+        index: Int,
+        customPresets: [PresetItem],
+        favoritePresets: [PresetItem],
+        sampleMilkPresets: [PresetItem],
+        overlayChoices: [PresetItem]
+    ) -> some View {
         let isActive = controller.activeSetlistIndex == index
-        let customPresets = library.presets.filter { $0.kind == .customShader }
-        let favoritePresets = library.presets.filter { library.favorites.contains($0.name) && $0.kind != .customShader }
-        let sampleMilkPresets = library.presets.filter { $0.kind == .milkdrop }.prefix(25)
 
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
@@ -937,12 +953,21 @@ public struct VisualizerHUDView: View {
             HStack(spacing: 6) {
                 Menu {
                     if let current = library.currentPreset {
-                        Button("Use Current (\(current.name))") {
+                        Button("Use Current Base (\(current.name))") {
                             controller.updateSetlistEntryVisual(
                                 id: entry.id,
                                 basePresetName: current.name,
-                                overlayPresetName: controller.activeOverlayPreset?.name
+                                overlayPresetName: entry.overlayPresetName
                             )
+                        }
+                        if let activeOverlay = controller.activeOverlayPreset {
+                            Button("Use Current Base + \(activeOverlay.name)") {
+                                controller.updateSetlistEntryVisual(
+                                    id: entry.id,
+                                    basePresetName: current.name,
+                                    overlayPresetName: activeOverlay.name
+                                )
+                            }
                         }
                         Divider()
                     }
@@ -974,7 +999,7 @@ public struct VisualizerHUDView: View {
                     }
                     if !sampleMilkPresets.isEmpty {
                         Menu("MilkDrop Presets") {
-                            ForEach(Array(sampleMilkPresets)) { preset in
+                            ForEach(sampleMilkPresets) { preset in
                                 Button(preset.name) {
                                     controller.updateSetlistEntryVisual(
                                         id: entry.id,
@@ -982,6 +1007,10 @@ public struct VisualizerHUDView: View {
                                         overlayPresetName: entry.overlayPresetName
                                     )
                                 }
+                            }
+                            if library.presets.count > sampleMilkPresets.count {
+                                Divider()
+                                Text("Tip: Pick any preset in Visuals tab, then choose Use Current Base")
                             }
                         }
                     }
@@ -1011,7 +1040,7 @@ public struct VisualizerHUDView: View {
                         )
                     }
                     Divider()
-                    ForEach(controller.overlayOptions) { item in
+                    ForEach(overlayChoices) { item in
                         Button(item.name) {
                             controller.updateSetlistEntryVisual(
                                 id: entry.id,
@@ -1051,25 +1080,36 @@ public struct VisualizerHUDView: View {
     }
 
     private func handleAudioFileDrop(providers: [NSItemProvider]) -> Bool {
-        var accepted = false
-        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            accepted = true
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                let url: URL?
-                if let data = item as? Data {
-                    url = URL(dataRepresentation: data, relativeTo: nil)
-                } else if let directURL = item as? URL {
-                    url = directURL
-                } else {
-                    url = nil
+        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !fileProviders.isEmpty else { return false }
+
+        Task {
+            var resolvedURLs: [URL] = []
+            for provider in fileProviders {
+                let loaded: URL? = await withCheckedContinuation { continuation in
+                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                        let rawURL: URL?
+                        if let data = item as? Data {
+                            rawURL = URL(dataRepresentation: data, relativeTo: nil)
+                        } else if let directURL = item as? URL {
+                            rawURL = directURL
+                        } else {
+                            rawURL = nil
+                        }
+                        let resolved = (rawURL as NSURL?)?.filePathURL ?? rawURL
+                        continuation.resume(returning: resolved)
+                    }
                 }
-                guard let url else { return }
-                Task { @MainActor in
-                    controller.addLocalAudioFiles(urls: [url])
+                if let loaded {
+                    resolvedURLs.append(loaded)
                 }
             }
+            guard !resolvedURLs.isEmpty else { return }
+            await MainActor.run {
+                _ = controller.addLocalAudioFiles(urls: resolvedURLs)
+            }
         }
-        return accepted
+        return true
     }
 
     private func formatDuration(_ seconds: Double) -> String {
@@ -1264,7 +1304,7 @@ public struct VisualizerHUDView: View {
                     systemImage: "speaker.wave.2.fill",
                     selected: !setlistPlayer.isPlaying && controller.audioSource == .systemAudio
                 ) {
-                    controller.audioSource = .systemAudio
+                    controller.selectAudioSource(.systemAudio)
                 }
 
                 sourcePill(

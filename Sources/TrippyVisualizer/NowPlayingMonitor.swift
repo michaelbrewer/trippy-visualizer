@@ -8,6 +8,18 @@ public enum MediaTransportCommand: String, Sendable {
     case previousTrack = "previous track"
 }
 
+public enum MediaPlayerApp: String, Sendable {
+    case appleMusic = "Apple Music"
+    case spotify = "Spotify"
+
+    var bundleID: String {
+        switch self {
+        case .appleMusic: return "com.apple.Music"
+        case .spotify: return "com.spotify.client"
+        }
+    }
+}
+
 /// Listens for native macOS playback notifications from Apple Music and Spotify via
 /// `DistributedNotificationCenter` (zero polling, no private MediaRemote APIs), and provides
 /// optional AppleEvents (`osascript`) transport controls and Apple Music playlist import.
@@ -72,9 +84,9 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
 
     // MARK: - Native Media Transport & Apple Music Playlist Bridge
 
-    /// Sends play/pause, next, or previous to the active (or running) Apple Music / Spotify app.
-    public func sendTransportCommand(_ command: MediaTransportCommand) {
-        let targetBundleID = preferredControllableBundleID()
+    /// Sends play/pause, next, or previous to `preferredPlayer`, or the active/running Apple Music or Spotify app.
+    public func sendTransportCommand(_ command: MediaTransportCommand, preferredPlayer: MediaPlayerApp? = nil) {
+        let targetBundleID = preferredPlayer?.bundleID ?? preferredControllableBundleID()
         guard let targetBundleID else { return }
 
         // shortcut: uses AppleEvents via osascript for Apple Music/Spotify transport (browser YouTube tabs cannot be controlled without browser-specific permissions on macOS 15.4+), upgrade only if adding dedicated MusicKit/Spotify OAuth
@@ -95,8 +107,8 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
             end if
         end run
         """
-        Task.detached(priority: .userInitiated) {
-            _ = Self.runOsascript(script, arguments: [targetBundleID, command.rawValue])
+        Task {
+            _ = await Self.runOsascriptAsync(script, arguments: [targetBundleID, command.rawValue])
         }
     }
 
@@ -115,9 +127,7 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
         end try
         return ""
         """
-        let raw = await Task.detached(priority: .userInitiated) {
-            Self.runOsascript(script, arguments: [])
-        }.value
+        let raw = await Self.runOsascriptAsync(script, arguments: [], timeoutSeconds: 6.0)
 
         var seen = Set<String>()
         var result: [String] = []
@@ -165,11 +175,9 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
             return ""
         end run
         """
-        let raw = await Task.detached(priority: .userInitiated) {
-            Self.runOsascript(script, arguments: [playlistName, String(clampedLimit)])
-        }.value
+        let raw = await Self.runOsascriptAsync(script, arguments: [playlistName, String(clampedLimit)], timeoutSeconds: 8.0)
 
-        return Self.parseAppleMusicTracksOutput(
+        return SetlistEntry.parseAppleMusicTracksOutput(
             raw,
             defaultBasePreset: defaultBasePreset,
             defaultOverlayPreset: defaultOverlayPreset
@@ -190,39 +198,9 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
             end try
         end run
         """
-        Task.detached(priority: .userInitiated) {
-            _ = Self.runOsascript(script, arguments: [trimmed])
+        Task {
+            _ = await Self.runOsascriptAsync(script, arguments: [trimmed])
         }
-    }
-
-    public nonisolated static func parseAppleMusicTracksOutput(
-        _ raw: String,
-        defaultBasePreset: String,
-        defaultOverlayPreset: String? = nil
-    ) -> [SetlistEntry] {
-        var entries: [SetlistEntry] = []
-        for line in raw.components(separatedBy: .newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let parts = trimmed.components(separatedBy: "\u{1E}")
-            guard parts.count >= 2 else { continue }
-            let pid = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !pid.isEmpty, !title.isEmpty else { continue }
-            let artist = parts.count > 2 ? parts[2].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-            let duration = parts.count > 3 ? Double(parts[3].trimmingCharacters(in: .whitespacesAndNewlines)) : nil
-
-            entries.append(SetlistEntry(
-                title: title,
-                artist: artist,
-                durationSeconds: duration,
-                source: .appleMusic,
-                appleMusicPersistentID: pid,
-                basePresetName: defaultBasePreset,
-                overlayPresetName: defaultOverlayPreset
-            ))
-        }
-        return entries
     }
 
     // MARK: - Private
@@ -242,22 +220,27 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
     }
 
     @objc nonisolated private func handleDistributedNotification(_ notification: Notification) {
+        let sourceName: String? = switch notification.name.rawValue {
+        case NowPlayingTrack.appleMusicNotification: MediaPlayerApp.appleMusic.rawValue
+        case NowPlayingTrack.spotifyNotification: MediaPlayerApp.spotify.rawValue
+        default: nil
+        }
         let parsed = NowPlayingTrack.fromNotification(
             name: notification.name.rawValue,
             userInfo: notification.userInfo
         )
         let isStopped = NowPlayingTrack.isStoppedNotification(userInfo: notification.userInfo)
         Task { @MainActor [weak self] in
-            self?.applyNotification(track: parsed, isStopped: isStopped)
+            self?.applyNotification(track: parsed, isStopped: isStopped, sourceName: sourceName)
         }
     }
 
-    private func applyNotification(track: NowPlayingTrack?, isStopped: Bool) {
+    private func applyNotification(track: NowPlayingTrack?, isStopped: Bool, sourceName: String?) {
         hasReceivedLiveNotification = true
         if let track {
             currentTrack = track
             onTrackUpdate?(track)
-        } else if isStopped {
+        } else if isStopped, currentTrack?.source == sourceName {
             currentTrack = nil
             onTrackUpdate?(nil)
         }
@@ -269,32 +252,28 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
         guard spotifyRunning || musicRunning else { return }
 
         probeTask?.cancel()
-        probeTask = Task.detached(priority: .utility) { [weak self] in
+        probeTask = Task { [weak self] in
             var candidates: [NowPlayingTrack] = []
             if spotifyRunning, !Task.isCancelled,
-               let track = Self.probePlayer(bundleID: Self.spotifyBundleID, source: "Spotify") {
+               let track = await Self.probePlayer(bundleID: Self.spotifyBundleID, source: MediaPlayerApp.spotify.rawValue) {
                 candidates.append(track)
             }
             if musicRunning, !Task.isCancelled,
-               let track = Self.probePlayer(bundleID: Self.musicBundleID, source: "Apple Music") {
+               let track = await Self.probePlayer(bundleID: Self.musicBundleID, source: MediaPlayerApp.appleMusic.rawValue) {
                 candidates.append(track)
             }
             guard !Task.isCancelled else { return }
 
             // Prefer whichever running player is actively playing over a paused one
             let chosen = candidates.first(where: { $0.isPlaying }) ?? candidates.first
-            guard let chosen else { return }
-
-            await MainActor.run { [weak self] in
-                guard let self, !self.hasReceivedLiveNotification, self.currentTrack == nil else { return }
-                self.currentTrack = chosen
-                self.onTrackUpdate?(chosen)
-            }
+            guard let chosen, let self, !self.hasReceivedLiveNotification, self.currentTrack == nil else { return }
+            self.currentTrack = chosen
+            self.onTrackUpdate?(chosen)
         }
     }
 
     // shortcut: uses osascript once on startup for already-running Music/Spotify (may trigger one-time macOS Automation prompt; live track changes still work without it via DistributedNotificationCenter), upgrade to MusicKit/Spotify Web API only if cross-browser or artwork support is requested
-    private nonisolated static func probePlayer(bundleID: String, source: String) -> NowPlayingTrack? {
+    private nonisolated static func probePlayer(bundleID: String, source: String) async -> NowPlayingTrack? {
         let script = """
         on run argv
             set targetID to item 1 of argv
@@ -314,31 +293,87 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
             return ""
         end run
         """
-        let output = runOsascript(script, arguments: [bundleID])
+        let output = await runOsascriptAsync(script, arguments: [bundleID], timeoutSeconds: 4.0)
         return NowPlayingTrack.fromProbeOutput(output, source: source)
     }
 
-    private nonisolated static func runOsascript(_ script: String, arguments: [String]) -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", script] + arguments
-
-        let stdout = Pipe()
-        process.standardOutput = stdout
-        process.standardError = FileHandle.nullDevice
-
-        do {
-            try process.run()
-        } catch {
-            return ""
+    /// Runs `osascript` on a non-cooperative GCD queue with cancellation termination and a safety timeout
+    /// so stalled AppleEvents dialogs never wedge Swift Concurrency threads.
+    private nonisolated static func runOsascriptAsync(
+        _ script: String,
+        arguments: [String],
+        timeoutSeconds: Double = 4.0
+    ) async -> String {
+        final class ProcessBox: @unchecked Sendable {
+            let lock = NSLock()
+            var process: Process?
+            var didResume = false
         }
+        let box = ProcessBox()
 
-        let data = stdout.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0,
-              let output = String(data: data, encoding: .utf8) else {
-            return ""
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let finish: @Sendable (String) -> Void = { value in
+                    box.lock.lock()
+                    let already = box.didResume
+                    box.didResume = true
+                    box.lock.unlock()
+                    if !already {
+                        continuation.resume(returning: value)
+                    }
+                }
+
+                DispatchQueue.global(qos: .userInitiated).async {
+                    if Task.isCancelled {
+                        finish("")
+                        return
+                    }
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                    process.arguments = ["-e", script] + arguments
+
+                    let stdout = Pipe()
+                    process.standardOutput = stdout
+                    process.standardError = FileHandle.nullDevice
+
+                    box.lock.lock()
+                    box.process = process
+                    box.lock.unlock()
+
+                    let timeoutItem = DispatchWorkItem {
+                        if process.isRunning {
+                            process.terminate()
+                        }
+                    }
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutItem)
+
+                    do {
+                        try process.run()
+                    } catch {
+                        timeoutItem.cancel()
+                        finish("")
+                        return
+                    }
+
+                    let data = stdout.fileHandleForReading.readDataToEndOfFile()
+                    process.waitUntilExit()
+                    timeoutItem.cancel()
+
+                    guard process.terminationStatus == 0,
+                          let output = String(data: data, encoding: .utf8) else {
+                        finish("")
+                        return
+                    }
+                    finish(output)
+                }
+            }
+        } onCancel: {
+            box.lock.lock()
+            let proc = box.process
+            box.lock.unlock()
+            if let proc, proc.isRunning {
+                proc.terminate()
+            }
         }
-        return output
     }
 }

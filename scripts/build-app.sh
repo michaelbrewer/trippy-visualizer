@@ -94,7 +94,7 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
     <key>NSMicrophoneUsageDescription</key>
     <string>Trippy Visualizer can optionally listen to your microphone or audio interface input to drive visuals.</string>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Trippy Visualizer optionally checks Apple Music or Spotify on launch to display the currently playing song for visual track matching.</string>
+    <string>Trippy Visualizer optionally communicates with Apple Music or Spotify to display the current song, send play/pause/skip controls, and import playlists for visual matching.</string>
 </dict>
 </plist>
 EOF

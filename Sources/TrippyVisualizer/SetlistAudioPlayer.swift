@@ -33,10 +33,6 @@ public final class SetlistAudioPlayer: ObservableObject {
 
     deinit {
         progressTimer?.invalidate()
-        if tapInstalled {
-            engine.mainMixerNode.removeTap(onBus: 0)
-        }
-        engine.stop()
     }
 
     /// Reads basic title/artist/duration metadata from a local audio file synchronously.
@@ -49,17 +45,8 @@ public final class SetlistAudioPlayer: ObservableObject {
             }
         }
 
-        // Parse common "Artist - Title.ext" filename convention cleanly without async AVAsset overhead
-        let stem = url.deletingPathExtension().lastPathComponent
-        let parts = stem.components(separatedBy: " - ")
-        if parts.count >= 2 {
-            let artist = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = parts.dropFirst().joined(separator: " - ").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !artist.isEmpty && !title.isEmpty {
-                return (title, artist, duration)
-            }
-        }
-        return (stem, "", duration)
+        let parsed = SetlistEntry.parseFilenameMetadata(stem: url.deletingPathExtension().lastPathComponent)
+        return (parsed.title, parsed.artist, duration)
     }
 
     @discardableResult
@@ -72,6 +59,10 @@ public final class SetlistAudioPlayer: ObservableObject {
 
         do {
             let file = try AVAudioFile(forReading: url)
+            guard file.length > 0, file.processingFormat.sampleRate > 0 else {
+                lastError = "Audio file is empty: \(url.lastPathComponent)"
+                return false
+            }
             stopPlaybackInternal(clearTrack: false)
 
             currentFile = file
@@ -129,8 +120,9 @@ public final class SetlistAudioPlayer: ObservableObject {
         }
     }
 
-    public func resume() {
-        guard !isPlaying, currentFile != nil else { return }
+    @discardableResult
+    public func resume() -> Bool {
+        guard !isPlaying, currentFile != nil else { return false }
         do {
             installTapIfNeeded()
             if !engine.isRunning {
@@ -141,8 +133,11 @@ public final class SetlistAudioPlayer: ObservableObject {
             playerNode.play()
             isPlaying = true
             startProgressTimer()
+            return true
         } catch {
             lastError = "Resume failed: \(error.localizedDescription)"
+            stopPlaybackInternal(clearTrack: false)
+            return false
         }
     }
 
@@ -232,9 +227,9 @@ public final class SetlistAudioPlayer: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.scheduleGeneration == gen, self.isPlaying else { return }
-                self.isPlaying = false
+                // Tear down mixer tap and stop engine BEFORE notifying controller so system capture never shares the ring buffer
+                self.stopPlaybackInternal(clearTrack: false)
                 self.currentTime = self.duration
-                self.stopProgressTimer()
                 self.onTrackFinished?()
             }
         }

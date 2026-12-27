@@ -287,4 +287,57 @@ final class SongQueueEngineTests: XCTestCase {
         SetlistDeckEngine.saveEntries(deck.entries, to: defaults)
         XCTAssertEqual(SetlistDeckEngine.loadEntries(from: defaults), deck.entries)
     }
+
+    func testSetlistAppleMusicMatchingPreservesDuplicatesAndRejectsCrossArtistTitleCollisions() {
+        let u2One = SetlistEntry(title: "One", artist: "U2", source: .appleMusic, appleMusicPersistentID: "P1", basePresetName: "Black Hole")
+        let metallicaOne = SetlistEntry(title: "One", artist: "Metallica", source: .appleMusic, appleMusicPersistentID: "P2", basePresetName: "Synth Runner")
+        let u2OneAgain = SetlistEntry(title: "One", artist: "U2", source: .appleMusic, appleMusicPersistentID: "P1", basePresetName: "Milky Way")
+
+        var deck = SetlistDeckEngine(entries: [u2One, metallicaOne, u2OneAgain])
+
+        // Starting on index 0 ("U2 - One") and receiving "Metallica - One" matches index 1 (never index 0)
+        _ = deck.select(index: 0)
+        let metallicaTrack = NowPlayingTrack(title: "One", artist: "Metallica", source: "Apple Music", isPlaying: true)
+        XCTAssertEqual(deck.matchingAppleMusicIndex(for: metallicaTrack), 1)
+
+        // When on duplicate index 2 ("U2 - One"), receiving "U2 - One" stays on index 2 instead of jumping to index 0
+        _ = deck.select(index: 2)
+        let u2Track = NowPlayingTrack(title: "One", artist: "U2", source: "Apple Music", isPlaying: true)
+        XCTAssertEqual(deck.matchingAppleMusicIndex(for: u2Track), 2)
+
+        // Different artist with same title does NOT match
+        let johnnyCashTrack = NowPlayingTrack(title: "One", artist: "Johnny Cash", source: "Apple Music", isPlaying: true)
+        XCTAssertNil(deck.matchingAppleMusicIndex(for: johnnyCashTrack))
+    }
+
+    func testFilenameAndAppleMusicTrackOutputParsers() {
+        let parsedSplit = SetlistEntry.parseFilenameMetadata(stem: "Daft Punk - Digital Love - Live")
+        XCTAssertEqual(parsedSplit.artist, "Daft Punk")
+        XCTAssertEqual(parsedSplit.title, "Digital Love - Live")
+
+        let parsedPlain = SetlistEntry.parseFilenameMetadata(stem: "  AmbientTrack01  ")
+        XCTAssertEqual(parsedPlain.artist, "")
+        XCTAssertEqual(parsedPlain.title, "AmbientTrack01")
+
+        let rawOutput = """
+        PID1\u{1E}Midnight City\u{1E}M83\u{1E}243.5
+        malformed_line_without_separator
+        \u{1E}MissingPID\u{1E}Artist\u{1E}100
+        PID2\u{1E}Resonance\u{1E}HOME\u{1E}not_a_number
+        """
+        let entries = SetlistEntry.parseAppleMusicTracksOutput(
+            rawOutput,
+            defaultBasePreset: "Flying Between Mountains",
+            defaultOverlayPreset: "Star Swarm"
+        )
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(entries[0].appleMusicPersistentID, "PID1")
+        XCTAssertEqual(entries[0].title, "Midnight City")
+        XCTAssertEqual(entries[0].artist, "M83")
+        XCTAssertEqual(entries[0].durationSeconds, 243.5)
+        XCTAssertEqual(entries[0].basePresetName, "Flying Between Mountains")
+        XCTAssertEqual(entries[0].overlayPresetName, "Star Swarm")
+        XCTAssertEqual(entries[1].appleMusicPersistentID, "PID2")
+        XCTAssertNil(entries[1].durationSeconds)
+    }
 }
