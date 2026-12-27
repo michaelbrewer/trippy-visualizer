@@ -90,6 +90,8 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
     <string>Trippy Visualizer captures live Mac system audio so visuals react directly to your music without virtual drivers.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Trippy Visualizer can optionally listen to your microphone or audio interface input to drive visuals.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Trippy Visualizer optionally checks Apple Music or Spotify on launch to display the currently playing song for visual track matching.</string>
 </dict>
 </plist>
 EOF

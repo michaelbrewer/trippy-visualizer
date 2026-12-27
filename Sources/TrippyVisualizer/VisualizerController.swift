@@ -92,6 +92,22 @@ public final class VisualizerController: ObservableObject {
         }
     }
 
+    // Now Playing & Song Queue
+    @Published public var advanceQueueOnTrackChange: Bool {
+        didSet {
+            songQueueEngine.advanceQueueOnTrackChange = advanceQueueOnTrackChange
+            savePreferences()
+        }
+    }
+    @Published public var switchOnEveryTrack: Bool {
+        didSet {
+            songQueueEngine.switchOnEveryTrack = switchOnEveryTrack
+            savePreferences()
+        }
+    }
+    @Published public private(set) var songRules: [SongVisualRule] = []
+    @Published public private(set) var queuedVisuals: [QueuedVisualItem] = []
+
     // UI state
     @Published public var isHUDVisible: Bool = true
     @Published public var isControlsExpanded: Bool = true
@@ -103,12 +119,14 @@ public final class VisualizerController: ObservableObject {
 
     public let presetLibrary: PresetLibrary
     public let captureManager: AudioCaptureManager
+    public let nowPlayingMonitor = NowPlayingMonitor()
     public weak var rendererView: ProjectMOpenGLView? {
         didSet { syncRendererInitialState() }
     }
     public var onHUDVisibilityChanged: ((Bool) -> Void)?
     public var onToggleFullscreen: (() -> Void)?
 
+    private var songQueueEngine: SongQueueEngine
     private var lastSignalDate = Date()
     private var lastPresetSwitchDate = Date.distantPast
 
@@ -134,6 +152,18 @@ public final class VisualizerController: ObservableObject {
         self.overlayBlendMode = OverlayBlendMode(rawValue: savedBlendRaw) ?? .lumaKey
         self.overlayOpacity = defaults.object(forKey: "tv.overlayOpacity") as? Float ?? 0.85
 
+        let savedAdvanceQueue = defaults.object(forKey: "tv.advanceQueueOnTrackChange") as? Bool ?? true
+        let savedSwitchEveryTrack = defaults.object(forKey: "tv.switchOnEveryTrack") as? Bool ?? false
+        let savedSongRules = SongQueueEngine.loadRules(from: defaults)
+        self.advanceQueueOnTrackChange = savedAdvanceQueue
+        self.switchOnEveryTrack = savedSwitchEveryTrack
+        self.songRules = savedSongRules
+        self.songQueueEngine = SongQueueEngine(
+            rules: savedSongRules,
+            advanceQueueOnTrackChange: savedAdvanceQueue,
+            switchOnEveryTrack: savedSwitchEveryTrack
+        )
+
         self.presetLibrary = PresetLibrary()
         self.captureManager = AudioCaptureManager()
 
@@ -142,15 +172,20 @@ public final class VisualizerController: ObservableObject {
                 self?.audioStatus = status
             }
         }
+        self.nowPlayingMonitor.onTrackUpdate = { [weak self] track in
+            self?.handleNowPlayingUpdate(track)
+        }
         refreshInputDevices()
     }
 
     public func start() {
         restartAudioCapture()
         syncRendererInitialState()
+        nowPlayingMonitor.start()
     }
 
     public func stop() {
+        nowPlayingMonitor.stop()
         captureManager.stop()
     }
 
@@ -303,6 +338,49 @@ public final class VisualizerController: ObservableObject {
         overlayPresetPath = nextIdx < options.count ? options[nextIdx].url.path : nil
     }
 
+    // MARK: - Song Queue & Track Matching
+
+    public var currentTrackMatchingRule: SongVisualRule? {
+        guard let track = nowPlayingMonitor.currentTrack else { return nil }
+        return songQueueEngine.matchingRule(for: track)
+    }
+
+    public func pinCurrentVisualToCurrentSong() {
+        guard let track = nowPlayingMonitor.currentTrack,
+              let base = presetLibrary.currentPreset else { return }
+        songQueueEngine.upsertRule(
+            matchQuery: track.ruleMatchQuery,
+            basePresetName: base.name,
+            overlayPresetName: activeOverlayPreset?.name
+        )
+        syncSongRules()
+    }
+
+    public func removeSongRule(id: UUID) {
+        songQueueEngine.removeRule(id: id)
+        syncSongRules()
+    }
+
+    public func queueCurrentVisual() {
+        guard let base = presetLibrary.currentPreset else { return }
+        queuePreset(base, overlayName: activeOverlayPreset?.name)
+    }
+
+    public func queuePreset(_ preset: PresetItem, overlayName: String? = nil) {
+        songQueueEngine.enqueue(basePresetName: preset.name, overlayPresetName: overlayName)
+        queuedVisuals = songQueueEngine.queue
+    }
+
+    public func removeQueuedVisual(id: UUID) {
+        songQueueEngine.removeQueuedItem(id: id)
+        queuedVisuals = songQueueEngine.queue
+    }
+
+    public func clearQueuedVisuals() {
+        songQueueEngine.clearQueue()
+        queuedVisuals = songQueueEngine.queue
+    }
+
     // MARK: - Callbacks from Renderer
 
     public func handlePresetSwitchRequested(isHardCut: Bool) {
@@ -338,6 +416,40 @@ public final class VisualizerController: ObservableObject {
     }
 
     // MARK: - Private
+
+    private func handleNowPlayingUpdate(_ track: NowPlayingTrack?) {
+        let action = songQueueEngine.handleTrackUpdate(track)
+        queuedVisuals = songQueueEngine.queue
+
+        switch action {
+        case .none:
+            break
+        case .applyVisual(let basePresetName, let overlayPresetName, _):
+            applyNamedVisual(basePresetName: basePresetName, overlayPresetName: overlayPresetName)
+        case .advancePreset:
+            nextPreset(hardCut: false)
+        }
+    }
+
+    private func applyNamedVisual(basePresetName: String, overlayPresetName: String?) {
+        if let baseMatch = presetLibrary.presets.first(where: { $0.name == basePresetName })
+            ?? presetLibrary.presets.first(where: { $0.name.caseInsensitiveCompare(basePresetName) == .orderedSame }) {
+            selectPreset(baseMatch)
+        }
+
+        if let overlayPresetName {
+            let overlayMatch = overlayOptions.first(where: { $0.name == overlayPresetName })
+                ?? overlayOptions.first(where: { $0.name.caseInsensitiveCompare(overlayPresetName) == .orderedSame })
+            overlayPresetPath = overlayMatch?.url.path
+        } else {
+            overlayPresetPath = nil
+        }
+    }
+
+    private func syncSongRules() {
+        songRules = songQueueEngine.rules
+        SongQueueEngine.saveRules(songRules)
+    }
 
     private func loadPreset(_ preset: PresetItem, smooth: Bool) {
         lastPresetSwitchDate = Date()
@@ -414,5 +526,7 @@ public final class VisualizerController: ObservableObject {
         }
         defaults.set(overlayBlendMode.rawValue, forKey: "tv.overlayBlendMode")
         defaults.set(overlayOpacity, forKey: "tv.overlayOpacity")
+        defaults.set(advanceQueueOnTrackChange, forKey: "tv.advanceQueueOnTrackChange")
+        defaults.set(switchOnEveryTrack, forKey: "tv.switchOnEveryTrack")
     }
 }

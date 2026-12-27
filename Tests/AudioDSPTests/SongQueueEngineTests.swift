@@ -1,0 +1,221 @@
+import XCTest
+@testable import AudioDSP
+
+final class SongQueueEngineTests: XCTestCase {
+    func testExactSongMatchTakesPriorityOverTitleArtistAndKeywordRules() {
+        let partialKeywordRule = SongVisualRule(
+            matchQuery: "Daft",
+            basePresetName: "Keyword Preset"
+        )
+        let exactArtistRule = SongVisualRule(
+            matchQuery: "Daft Punk",
+            basePresetName: "Artist Preset"
+        )
+        let exactTitleRule = SongVisualRule(
+            matchQuery: "Aerodynamic",
+            basePresetName: "Title Preset"
+        )
+        let exactSongRule = SongVisualRule(
+            matchQuery: "  daft   punk - AERODYNAMIC  ",
+            basePresetName: "Exact Song Preset",
+            overlayPresetName: "Star Swarm"
+        )
+
+        let track = NowPlayingTrack(
+            title: "Aerodynamic",
+            artist: "Daft Punk",
+            album: "Discovery",
+            source: "Spotify",
+            isPlaying: true
+        )
+
+        // Exact song beats exact title, exact artist, and partial keyword
+        let allRulesEngine = SongQueueEngine(rules: [partialKeywordRule, exactArtistRule, exactTitleRule, exactSongRule])
+        XCTAssertEqual(allRulesEngine.matchingRule(for: track), exactSongRule)
+
+        // Exact title beats exact artist and partial keyword
+        let noSongRuleEngine = SongQueueEngine(rules: [partialKeywordRule, exactArtistRule, exactTitleRule])
+        XCTAssertEqual(noSongRuleEngine.matchingRule(for: track), exactTitleRule)
+
+        // Exact artist beats partial keyword
+        let artistVsKeywordEngine = SongQueueEngine(rules: [partialKeywordRule, exactArtistRule])
+        XCTAssertEqual(artistVsKeywordEngine.matchingRule(for: track), exactArtistRule)
+
+        // Partial keyword matches when nothing more specific exists, and longer partial match wins
+        let longerPartial = SongVisualRule(matchQuery: "Punk - Aero", basePresetName: "Longer Partial")
+        let partialOnlyEngine = SongQueueEngine(rules: [partialKeywordRule, longerPartial])
+        XCTAssertEqual(partialOnlyEngine.matchingRule(for: track), longerPartial)
+    }
+
+    func testPauseResumeAndDuplicateNotificationsDoNotRetrigger() {
+        var engine = SongQueueEngine(advanceQueueOnTrackChange: true)
+        let firstQueued = engine.enqueue(basePresetName: "First Visual")
+        let secondQueued = engine.enqueue(basePresetName: "Second Visual", overlayPresetName: "Chomp Circuit")
+
+        let trackAPaused = NowPlayingTrack(title: "Veridis Quo", artist: "Daft Punk", source: "Apple Music", isPlaying: false)
+        let trackAPlaying = NowPlayingTrack(title: "Veridis Quo", artist: "Daft Punk", source: "Apple Music", isPlaying: true)
+        let trackBPlaying = NowPlayingTrack(title: "Voyager", artist: "Daft Punk", source: "Apple Music", isPlaying: true)
+
+        // Initially paused does not trigger or consume queue
+        XCTAssertEqual(engine.handleTrackUpdate(trackAPaused), .none)
+        XCTAssertEqual(engine.queue.count, 2)
+
+        // Starting Track A triggers and pops first queued item
+        XCTAssertEqual(
+            engine.handleTrackUpdate(trackAPlaying),
+            .applyVisual(basePresetName: "First Visual", overlayPresetName: nil, reason: .queuedItem(firstQueued))
+        )
+        XCTAssertEqual(engine.queue.count, 1)
+
+        // Pausing, resuming, stopping, or duplicate Playing notifications for Track A must NOT retrigger
+        XCTAssertEqual(engine.handleTrackUpdate(trackAPaused), .none)
+        XCTAssertEqual(engine.handleTrackUpdate(trackAPlaying), .none)
+        XCTAssertEqual(engine.handleTrackUpdate(nil), .none)
+        XCTAssertEqual(engine.handleTrackUpdate(trackAPlaying), .none)
+        XCTAssertEqual(engine.queue.count, 1, "Queue must not advance on pause/resume of the same track")
+
+        // Moving to Track B triggers and pops second queued item
+        XCTAssertEqual(
+            engine.handleTrackUpdate(trackBPlaying),
+            .applyVisual(basePresetName: "Second Visual", overlayPresetName: "Chomp Circuit", reason: .queuedItem(secondQueued))
+        )
+        XCTAssertTrue(engine.queue.isEmpty)
+    }
+
+    func testUpNextFIFOAdvancementRulePriorityAndSwitchOnEveryTrack() {
+        let pinnedRule = SongVisualRule(
+            matchQuery: "Boards of Canada - Roygbiv",
+            basePresetName: "Retro Sunset",
+            overlayPresetName: "Star Swarm"
+        )
+        var engine = SongQueueEngine(
+            rules: [pinnedRule],
+            advanceQueueOnTrackChange: true,
+            switchOnEveryTrack: true
+        )
+        let q1 = engine.enqueue(basePresetName: "Queue Item 1")
+        let q2 = engine.enqueue(basePresetName: "Queue Item 2", overlayPresetName: "Chomp Circuit")
+
+        let song1 = NowPlayingTrack(title: "Track One", artist: "Artist A", source: "Spotify", isPlaying: true)
+        let pinnedSong = NowPlayingTrack(title: "Roygbiv", artist: "Boards of Canada", source: "Spotify", isPlaying: true)
+        let song3 = NowPlayingTrack(title: "Track Three", artist: "Artist C", source: "Spotify", isPlaying: true)
+        let song4 = NowPlayingTrack(title: "Track Four", artist: "Artist D", source: "Spotify", isPlaying: true)
+
+        // Song 1 pops Q1
+        XCTAssertEqual(
+            engine.handleTrackUpdate(song1),
+            .applyVisual(basePresetName: "Queue Item 1", overlayPresetName: nil, reason: .queuedItem(q1))
+        )
+        XCTAssertEqual(engine.queue, [q2])
+
+        // Pinned song matches saved rule WITHOUT popping Q2
+        XCTAssertEqual(
+            engine.handleTrackUpdate(pinnedSong),
+            .applyVisual(basePresetName: "Retro Sunset", overlayPresetName: "Star Swarm", reason: .matchedRule(pinnedRule))
+        )
+        XCTAssertEqual(engine.queue, [q2], "Rule match should take priority without consuming Up Next queue")
+
+        // Song 3 pops Q2
+        XCTAssertEqual(
+            engine.handleTrackUpdate(song3),
+            .applyVisual(basePresetName: "Queue Item 2", overlayPresetName: "Chomp Circuit", reason: .queuedItem(q2))
+        )
+        XCTAssertTrue(engine.queue.isEmpty)
+
+        // Song 4 falls through to switchOnEveryTrack -> .advancePreset
+        XCTAssertEqual(engine.handleTrackUpdate(song4), .advancePreset)
+    }
+
+    func testDisablingAdvanceQueueOnTrackChangePreservesQueue() {
+        var engine = SongQueueEngine(advanceQueueOnTrackChange: false, switchOnEveryTrack: false)
+        _ = engine.enqueue(basePresetName: "Queued Preset")
+
+        let song = NowPlayingTrack(title: "Midnight City", artist: "M83", source: "Spotify", isPlaying: true)
+        XCTAssertEqual(engine.handleTrackUpdate(song), .none)
+        XCTAssertEqual(engine.queue.count, 1)
+    }
+
+    func testUpsertUpdatesExistingNormalizedRuleInsteadOfDuplicating() {
+        var engine = SongQueueEngine()
+        let first = engine.upsertRule(matchQuery: "Daft Punk - One More Time", basePresetName: "Preset A", overlayPresetName: nil)
+        let second = engine.upsertRule(matchQuery: "  daft punk - one more time ", basePresetName: "Preset B", overlayPresetName: "Star Swarm")
+
+        XCTAssertEqual(engine.rules.count, 1)
+        XCTAssertEqual(first?.id, second?.id)
+        XCTAssertEqual(engine.rules[0].basePresetName, "Preset B")
+        XCTAssertEqual(engine.rules[0].overlayPresetName, "Star Swarm")
+
+        if let id = first?.id {
+            engine.removeRule(id: id)
+        }
+        XCTAssertTrue(engine.rules.isEmpty)
+    }
+
+    func testRuleJSONAndUserDefaultsPersistenceRoundTrip() throws {
+        let rules = [
+            SongVisualRule(matchQuery: "Aphex Twin - Xtal", basePresetName: "Flexi Warp", overlayPresetName: "Star Swarm"),
+            SongVisualRule(matchQuery: "Tycho", basePresetName: "Geiss Plasma", overlayPresetName: nil)
+        ]
+
+        let encoded = try SongQueueEngine.encodeRules(rules)
+        let decoded = try SongQueueEngine.decodeRules(from: encoded)
+        XCTAssertEqual(decoded, rules)
+
+        let suiteName = "SongQueueEngineTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        SongQueueEngine.saveRules(rules, to: defaults)
+        let loaded = SongQueueEngine.loadRules(from: defaults)
+        XCTAssertEqual(loaded, rules)
+
+        // Corrupt data recovers cleanly as empty list
+        defaults.set(Data("not valid json".utf8), forKey: SongQueueEngine.rulesDefaultsKey)
+        XCTAssertEqual(SongQueueEngine.loadRules(from: defaults), [])
+    }
+
+    func testNotificationAndStartupProbeParsing() {
+        // Apple Music playing with Album Artist fallback
+        let musicPlaying = NowPlayingTrack.fromNotification(
+            name: NowPlayingTrack.appleMusicNotification,
+            userInfo: [
+                "Name": "Windowlicker",
+                "Album Artist": "Aphex Twin",
+                "Album": "Windowlicker EP",
+                "Player State": "Playing"
+            ]
+        )
+        XCTAssertEqual(
+            musicPlaying,
+            NowPlayingTrack(title: "Windowlicker", artist: "Aphex Twin", album: "Windowlicker EP", source: "Apple Music", isPlaying: true)
+        )
+        XCTAssertEqual(musicPlaying?.normalizedKey, "aphex twin - windowlicker")
+        XCTAssertEqual(musicPlaying?.displayTitle, "Windowlicker — Aphex Twin")
+
+        // Spotify paused
+        let spotifyPaused = NowPlayingTrack.fromNotification(
+            name: NowPlayingTrack.spotifyNotification,
+            userInfo: [
+                "Name": "Teardrop",
+                "Artist": "Massive Attack",
+                "Album": "Mezzanine",
+                "Player State": "Paused"
+            ]
+        )
+        XCTAssertEqual(spotifyPaused?.isPlaying, false)
+        XCTAssertEqual(spotifyPaused?.source, "Spotify")
+
+        // Stopped notification clears active track
+        let stoppedInfo: [AnyHashable: Any] = ["Player State": "Stopped"]
+        XCTAssertNil(NowPlayingTrack.fromNotification(name: NowPlayingTrack.appleMusicNotification, userInfo: stoppedInfo))
+        XCTAssertTrue(NowPlayingTrack.isStoppedNotification(userInfo: stoppedInfo))
+
+        // Startup probe delimited output
+        let probed = NowPlayingTrack.fromProbeOutput("playing\u{1E}Kiara\u{1E}Bonobo\u{1E}Black Sands\n", source: "Spotify")
+        XCTAssertEqual(
+            probed,
+            NowPlayingTrack(title: "Kiara", artist: "Bonobo", album: "Black Sands", source: "Spotify", isPlaying: true)
+        )
+        XCTAssertNil(NowPlayingTrack.fromProbeOutput("stopped\u{1E}Kiara\u{1E}Bonobo\u{1E}", source: "Spotify"))
+    }
+}

@@ -4,10 +4,12 @@ import SwiftUI
 public struct VisualizerHUDView: View {
     @ObservedObject var controller: VisualizerController
     @ObservedObject var library: PresetLibrary
+    @ObservedObject var nowPlaying: NowPlayingMonitor
 
     public init(controller: VisualizerController) {
         self.controller = controller
         self.library = controller.presetLibrary
+        self.nowPlaying = controller.nowPlayingMonitor
     }
 
     public var body: some View {
@@ -142,6 +144,8 @@ public struct VisualizerHUDView: View {
             VStack(alignment: .leading, spacing: 11) {
                 analyzerSection
                 Divider().opacity(0.25)
+                nowPlayingAndQueueSection
+                Divider().opacity(0.25)
                 audioSourceSection
                 Divider().opacity(0.25)
                 overlayLayerSection
@@ -160,6 +164,231 @@ public struct VisualizerHUDView: View {
                 .strokeBorder(.white.opacity(0.15), lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.55), radius: 18, y: 6)
+    }
+
+    // MARK: - Now Playing & Song Queue
+
+    private var nowPlayingAndQueueSection: some View {
+        let track = nowPlaying.currentTrack
+        let matchedRule = controller.currentTrackMatchingRule
+
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("NOW PLAYING & SONG QUEUE")
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(0.8)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let track {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(track.isPlaying ? Color.green : Color.orange)
+                            .frame(width: 6, height: 6)
+                        Text(track.source)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            HStack(spacing: 6) {
+                if let track {
+                    Text("♪ \(track.displayTitle)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    if !track.isPlaying {
+                        Text("Paused")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.orange)
+                    } else if matchedRule != nil {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.cyan)
+                            .help("Matched rule: \(matchedRule?.matchQuery ?? "")")
+                    }
+                } else {
+                    Text("Play music in Apple Music or Spotify")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 7))
+
+            HStack(spacing: 6) {
+                Button {
+                    controller.pinCurrentVisualToCurrentSong()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "pin.fill")
+                        Text(matchedRule != nil ? "Update Song Pin" : "Pin Visual to Song")
+                            .lineLimit(1)
+                    }
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(track != nil ? Color.purple.opacity(0.55) : Color.white.opacity(0.08))
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(track == nil || library.currentPreset == nil)
+                .help("Always load the current base + overlay visual when this song plays")
+
+                Button {
+                    controller.queueCurrentVisual()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "text.badge.plus")
+                        Text("Queue Current")
+                            .lineLimit(1)
+                    }
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(Color.white.opacity(0.11))
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(library.currentPreset == nil)
+                .help("Add the current base + overlay visual to the Up Next queue")
+            }
+
+            HStack(spacing: 10) {
+                Toggle("Switch on Track Change", isOn: $controller.advanceQueueOnTrackChange)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .help("Pop the next visual from Up Next whenever a new song starts")
+                Toggle("Every Song", isOn: $controller.switchOnEveryTrack)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .help("Advance to the next preset on every new song when Up Next is empty")
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 10.5))
+
+            if !controller.queuedVisuals.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Up Next (\(controller.queuedVisuals.count))")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Clear") {
+                            controller.clearQueuedVisuals()
+                        }
+                        .font(.system(size: 9.5))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                    }
+
+                    let queueList = VStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(controller.queuedVisuals.enumerated()), id: \.element.id) { idx, item in
+                            HStack(spacing: 5) {
+                                Text("\(idx + 1).")
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                Text(item.basePresetName)
+                                    .font(.system(size: 10.5))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                if let overlay = item.overlayPresetName {
+                                    Text("+ \(overlay)")
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(.cyan)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                Button {
+                                    controller.removeQueuedVisual(id: item.id)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+                        }
+                    }
+
+                    if controller.queuedVisuals.count > 3 {
+                        ScrollView { queueList }
+                            .frame(height: 82)
+                    } else {
+                        queueList
+                    }
+                }
+            } else {
+                Text("Up Next empty — tap + on any preset below to queue for next song")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+            }
+
+            if !controller.songRules.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Pinned Songs (\(controller.songRules.count))")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.secondary)
+
+                    let rulesList = VStack(alignment: .leading, spacing: 3) {
+                        ForEach(controller.songRules) { rule in
+                            HStack(spacing: 5) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(rule.matchQuery)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                    HStack(spacing: 4) {
+                                        Text("→ \(rule.basePresetName)")
+                                            .font(.system(size: 9.5))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        if let overlay = rule.overlayPresetName {
+                                            Text("+ \(overlay)")
+                                                .font(.system(size: 9.5))
+                                                .foregroundStyle(.cyan)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                }
+                                Spacer(minLength: 4)
+                                Button {
+                                    controller.removeSongRule(id: rule.id)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Delete saved song rule")
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color.purple.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+                        }
+                    }
+
+                    if controller.songRules.count > 3 {
+                        ScrollView { rulesList }
+                            .frame(height: 108)
+                    } else {
+                        rulesList
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Layer 2 Overlay Blending
@@ -576,6 +805,15 @@ public struct VisualizerHUDView: View {
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                             Spacer(minLength: 4)
+                            Button {
+                                controller.queuePreset(preset)
+                            } label: {
+                                Image(systemName: "text.badge.plus")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary.opacity(0.75))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Add to Up Next queue (activates on next song)")
                             Button {
                                 library.toggleFavorite(preset)
                             } label: {
