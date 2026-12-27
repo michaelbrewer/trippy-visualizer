@@ -26,6 +26,9 @@ All screenshots below are rendered directly from the original MIT-licensed OpenG
   - Real-time Accelerate (`vDSP`) 3-band biquad EQ (**Bass / Mid / Treble**) shapes the signal fed into the visualizer *without* altering your speakers.
   - 1024-pt Hann-windowed FFT + log-magnitude half-wave rectified **Spectral Flux drum/transient onset detector** drives tunable **Drum Punch**, optional drop-synced hard cuts, and live 24-band spectrum + band/drum meters.
 - **Dual-Screen Mode (`D` / `⌘D`):** When 2+ displays are connected, send full-bleed visuals to an external monitor, TV, or projector while keeping a private **Controls** window on your MacBook—with automatic hot-unplug recovery.
+- **Song-Matched Visuals, Media Remote & Setlist Player (`Songs` tab):**
+  - **Auto-Follow:** Detects live tracks from Apple Music & Spotify, adds a slim top-bar `⏮ ⏯ ⏭` remote + 1-click **Pin Visual to Song**, and queues visuals to switch on track changes.
+  - **Setlist Mini Player:** Drag-and-drop local audio files (MP3/M4A/FLAC/WAV played natively with zero-latency DSP tapping) or import Apple Music user/subscription playlists, and pair each song row 1-to-1 with its own Base Visual + Layer 2 Overlay.
 - **Cycle or Stay**: Lock onto one visualization (`Space` / `L`) or auto-cycle with smooth MilkDrop blends, shuffle, favorites, and search.
 
 ## Install
@@ -96,7 +99,7 @@ Third-party MilkDrop packs are kept out of this git repository so licensing stay
 
 ## Writing Your Own Custom `.glsl` Visualizations
 
-Drop any `.glsl` file into `Resources/Presets/Custom` (or any folder opened with `⌘O`) implementing:
+Drop any `.glsl` file into `Resources/Presets/Custom` (or gitignored `Resources/Presets/Local` for personal local-only builds, or any folder opened with `⌘O`) implementing:
 
 ```glsl
 vec3 renderScene(vec2 fragCoord) {
