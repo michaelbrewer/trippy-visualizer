@@ -2,7 +2,7 @@
 
 A lightweight native macOS music visualizer built in **Swift + AppKit + SwiftUI + Core Audio + Accelerate (`vDSP`)**, dynamically linked against **[libprojectM v4](https://github.com/projectM-visualizer/projectm)** (MilkDrop engine) with **[Sonic Visualiser](https://www.sonicvisualiser.org/)**-inspired real-time DSP shaping and drum/transient onset detection.
 
-![Trippy Visualizer hero banner showing Flying Between Mountains and layered Black Hole + Star Swarm](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@9c1be49/docs/screenshots/social-preview.png)
+![Trippy Visualizer hero banner showing Flying Between Mountains and layered Black Hole + Star Swarm](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@42bbba3/docs/screenshots/social-preview.jpg)
 
 ## Built-In Original Scenes & Layer 2 Blending
 
