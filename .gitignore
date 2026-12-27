@@ -1,0 +1,13 @@
+.build/
+.swiftpm/
+TrippyVisualizer.app/
+dist/
+vendor/libprojectM-*.tar.gz
+vendor/libprojectM-4.1.8/
+vendor/projectm-build/
+vendor/projectm-install/
+# Keep third-party MilkDrop packs local-only; users fetch them via scripts/fetch-milkdrop-presets.sh
+Resources/Presets/Milkdrop-Original/
+Resources/Presets/Milkdrop-Textures/
+Resources/Presets/README.md
+.DS_Store

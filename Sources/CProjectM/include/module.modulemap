@@ -1,0 +1,4 @@
+module CProjectM {
+    header "cprojectm_shim.h"
+    export *
+}

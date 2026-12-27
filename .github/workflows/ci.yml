@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure CMake is installed
+        run: which cmake || brew install cmake
+
+      - name: Cache libprojectM build
+        id: cache-projectm
+        uses: actions/cache@v4
+        with:
+          path: vendor/projectm-install
+          key: projectm-4.1.8-macos14.2-${{ runner.arch }}-${{ hashFiles('scripts/setup-projectm.sh') }}
+
+      - name: Build libprojectM dynamic library
+        if: steps.cache-projectm.outputs.cache-hit != 'true'
+        run: ./scripts/setup-projectm.sh
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Build clean open-source app and DMG
+        env:
+          BUNDLE_MILKDROP_PACK: "0"
+          CODESIGN_IDENTITY: "-"
+        run: ./scripts/package-dmg.sh
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrippyVisualizer-dmg
+          path: |
+            dist/*.dmg
+            dist/*.dmg.sha256
