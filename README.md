@@ -25,6 +25,7 @@ All screenshots below are rendered directly from the original MIT-licensed OpenG
 - **Sonic Visualiser-Inspired Reactivity Tuning**:
   - Real-time Accelerate (`vDSP`) 3-band biquad EQ (**Bass / Mid / Treble**) shapes the signal fed into the visualizer *without* altering your speakers.
   - 1024-pt Hann-windowed FFT + log-magnitude half-wave rectified **Spectral Flux drum/transient onset detector** drives tunable **Drum Punch**, optional drop-synced hard cuts, and live 24-band spectrum + band/drum meters.
+- **Dual-Screen Mode (`D` / `⌘D`):** When 2+ displays are connected, send full-bleed visuals to an external monitor, TV, or projector while keeping a private **Controls** window on your MacBook—with automatic hot-unplug recovery.
 - **Cycle or Stay**: Lock onto one visualization (`Space` / `L`) or auto-cycle with smooth MilkDrop blends, shuffle, favorites, and search.
 
 ## Install
@@ -132,6 +133,7 @@ NOTARY_PROFILE="your-notary-profile" \
 | `R` | Random visualization |
 | `S` | Favorite / unfavorite current visualization |
 | `C` or `⌘,` | Show / hide right settings panel (keeps top bar) |
+| `D` or `⌘D` | Toggle **Dual-Screen Mode** (visuals on external display, controls on main screen; requires 2+ displays) |
 | `O` | Cycle Layer 2 Overlay (`Off` → custom scenes) |
 | `H` or `Tab` | Show / hide entire translucent HUD |
 | `F` | Toggle native macOS Fullscreen |
