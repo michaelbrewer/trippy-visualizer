@@ -19,7 +19,7 @@ public struct TopBarMediaInfo: Equatable, Sendable {
     public let title: String
     public let subtitle: String
     public let isPlaying: Bool
-    public let isLocalSetlist: Bool
+    public let isSetlistActive: Bool
     public let canPin: Bool
     public let isPinned: Bool
 }
@@ -161,6 +161,8 @@ public final class VisualizerController: ObservableObject {
     private var songQueueEngine: SongQueueEngine
     private var setlistDeck: SetlistDeckEngine
     private var cachedBundledOverlayOptions: [PresetItem] = []
+    public private(set) var cachedCustomPresets: [PresetItem] = []
+    public private(set) var cachedSampleMilkPresets: [PresetItem] = []
     private var isCapturePausedForLocalSetlist = false
     private var connectedDisplays: [DisplayDescriptor] = []
     private var preferredExternalDisplayID: CGDirectDisplayID?
@@ -222,6 +224,11 @@ public final class VisualizerController: ObservableObject {
         }
         self.setlistPlayer.onTrackFinished = { [weak self] in
             self?.handleLocalSetlistTrackFinished()
+        }
+        self.setlistPlayer.onAudioInterrupted = { [weak self] in
+            guard let self else { return }
+            self.setlistStatusMessage = self.setlistPlayer.lastError ?? "Audio output changed — paused Setlist"
+            self.resumeCaptureAfterLocalSetlist()
         }
         refreshBundledOverlayCache()
         refreshInputDevices()
@@ -434,6 +441,8 @@ public final class VisualizerController: ObservableObject {
             }
         }
         cachedBundledOverlayOptions = items
+        cachedCustomPresets = presetLibrary.presets.filter { $0.kind == .customShader }
+        cachedSampleMilkPresets = Array(presetLibrary.presets.filter { $0.kind == .milkdrop }.prefix(40))
     }
 
     public var activeOverlayPreset: PresetItem? {
@@ -512,13 +521,20 @@ public final class VisualizerController: ObservableObject {
             && setlistPlayer.activeFilePath != nil
     }
 
+    public var isAppleMusicPlaying: Bool {
+        nowPlayingMonitor.currentTrack?.source == MediaPlayerApp.appleMusic.rawValue
+            && (nowPlayingMonitor.currentTrack?.isPlaying ?? false)
+    }
+
     public var topBarMediaInfo: TopBarMediaInfo? {
-        if isLocalSetlistPlaybackSelected, let entry = activeSetlistEntry {
+        if setlistPlayer.isPlaying || (songsPanelMode == .setlist && activeSetlistEntry != nil),
+           let entry = activeSetlistEntry {
+            let playing = (entry.source == .localFile) ? setlistPlayer.isPlaying : isAppleMusicPlaying
             return TopBarMediaInfo(
                 title: entry.title,
                 subtitle: entry.artist.isEmpty ? "Setlist" : entry.artist,
-                isPlaying: setlistPlayer.isPlaying,
-                isLocalSetlist: true,
+                isPlaying: playing,
+                isSetlistActive: true,
                 canPin: false,
                 isPinned: false
             )
@@ -528,7 +544,7 @@ public final class VisualizerController: ObservableObject {
                 title: track.title,
                 subtitle: track.artist.isEmpty ? track.source : track.artist,
                 isPlaying: track.isPlaying,
-                isLocalSetlist: false,
+                isSetlistActive: false,
                 canPin: presetLibrary.currentPreset != nil,
                 isPinned: currentTrackMatchingRule != nil
             )
@@ -537,7 +553,7 @@ public final class VisualizerController: ObservableObject {
     }
 
     public func toggleMediaPlayPause() {
-        if topBarMediaInfo?.isLocalSetlist == true {
+        if topBarMediaInfo?.isSetlistActive == true {
             toggleSetlistPlayPause()
         } else {
             nowPlayingMonitor.sendTransportCommand(.playPause)
@@ -545,7 +561,7 @@ public final class VisualizerController: ObservableObject {
     }
 
     public func nextMediaTrack() {
-        if topBarMediaInfo?.isLocalSetlist == true {
+        if topBarMediaInfo?.isSetlistActive == true {
             nextSetlistTrack()
         } else {
             nowPlayingMonitor.sendTransportCommand(.nextTrack)
@@ -553,7 +569,7 @@ public final class VisualizerController: ObservableObject {
     }
 
     public func previousMediaTrack() {
-        if topBarMediaInfo?.isLocalSetlist == true {
+        if topBarMediaInfo?.isSetlistActive == true {
             previousSetlistTrack()
         } else {
             nowPlayingMonitor.sendTransportCommand(.previousTrack)
@@ -569,6 +585,7 @@ public final class VisualizerController: ObservableObject {
         switch entry.source {
         case .localFile:
             guard let path = entry.filePath else {
+                stopLocalSetlistPlayback(resumeCapture: true)
                 setlistStatusMessage = "Missing file path for \(entry.title)"
                 return
             }
@@ -712,7 +729,8 @@ public final class VisualizerController: ObservableObject {
                 defaultOverlayPreset: defaultOverlay
             )
             if imported.isEmpty {
-                self.setlistStatusMessage = "No tracks imported from \"\(playlistName)\""
+                self.setlistStatusMessage = self.nowPlayingMonitor.lastAutomationError
+                    ?? "No tracks imported from \"\(playlistName)\""
                 return
             }
             self.setlistDeck.append(imported)
@@ -789,15 +807,19 @@ public final class VisualizerController: ObservableObject {
 
     private func handleNowPlayingUpdate(_ track: NowPlayingTrack?) {
         // Don't let background external players hijack visuals while local Setlist playback is active
-        if setlistPlayer.isPlaying { return }
+        if setlistPlayer.isPlaying {
+            songQueueEngine.markTrackKeyHandled(track)
+            return
+        }
 
-        if songsPanelMode == .setlist, let track, track.isPlaying,
-           let matchedIdx = setlistDeck.matchingAppleMusicIndex(for: track) {
-            if matchedIdx != setlistDeck.activeIndex {
-                if let entry = setlistDeck.select(index: matchedIdx) {
-                    activeSetlistIndex = setlistDeck.activeIndex
-                    applyNamedVisual(basePresetName: entry.basePresetName, overlayPresetName: entry.overlayPresetName)
-                }
+        if songsPanelMode == .setlist {
+            songQueueEngine.markTrackKeyHandled(track)
+            if let track, track.isPlaying,
+               let matchedIdx = setlistDeck.matchingAppleMusicIndex(for: track),
+               matchedIdx != setlistDeck.activeIndex,
+               let entry = setlistDeck.select(index: matchedIdx) {
+                activeSetlistIndex = setlistDeck.activeIndex
+                applyNamedVisual(basePresetName: entry.basePresetName, overlayPresetName: entry.overlayPresetName)
             }
             return
         }

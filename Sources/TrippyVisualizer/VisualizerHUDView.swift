@@ -184,7 +184,7 @@ public struct VisualizerHUDView: View {
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: media.isLocalSetlist ? "music.note.list" : "music.note")
+                    Image(systemName: media.isSetlistActive ? "music.note.list" : "music.note")
                         .font(.system(size: 10.5))
                         .foregroundStyle(media.isPlaying ? .green : .orange)
                     Text(media.title)
@@ -645,7 +645,7 @@ public struct VisualizerHUDView: View {
         let isActivePlaying: Bool = {
             guard let activeEntry else { return false }
             if activeEntry.source == .localFile { return isLocalPlaying }
-            return nowPlaying.currentTrack?.isPlaying ?? false
+            return controller.isAppleMusicPlaying
         }()
 
         return VStack(alignment: .leading, spacing: 9) {
@@ -840,9 +840,11 @@ public struct VisualizerHUDView: View {
                             )
                     )
                 } else {
-                    let customPresets = library.presets.filter { $0.kind == .customShader }
-                    let favoritePresets = library.presets.filter { library.favorites.contains($0.name) && $0.kind != .customShader }
-                    let sampleMilkPresets = Array(library.presets.filter { $0.kind == .milkdrop }.prefix(40))
+                    let customPresets = controller.cachedCustomPresets
+                    let favoritePresets = library.favorites.isEmpty
+                        ? []
+                        : library.presets.filter { library.favorites.contains($0.name) && $0.kind != .customShader }
+                    let sampleMilkPresets = controller.cachedSampleMilkPresets
                     let overlayChoices = controller.overlayOptions
 
                     ScrollView {
@@ -1120,7 +1122,8 @@ public struct VisualizerHUDView: View {
     }
 
     private func formatDuration(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds.rounded()))
+        guard seconds.isFinite && seconds >= 0 else { return "0:00" }
+        let total = Int(seconds.rounded())
         let mins = total / 60
         let secs = total % 60
         return String(format: "%d:%02d", mins, secs)

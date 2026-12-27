@@ -14,6 +14,7 @@ public final class SetlistAudioPlayer: ObservableObject {
     @Published public private(set) var lastError: String?
 
     public var onTrackFinished: (() -> Void)?
+    public var onAudioInterrupted: (() -> Void)?
 
     private let ringBuffer: StereoAudioRingBuffer
     private let engine = AVAudioEngine()
@@ -25,14 +26,27 @@ public final class SetlistAudioPlayer: ObservableObject {
     private var scheduleGeneration: UInt64 = 0
     private nonisolated(unsafe) var tapInstalled = false
     private nonisolated(unsafe) var progressTimer: Timer?
+    private nonisolated(unsafe) var configChangeObserver: NSObjectProtocol?
 
     public init(ringBuffer: StereoAudioRingBuffer) {
         self.ringBuffer = ringBuffer
         engine.attach(playerNode)
+        configChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleEngineConfigurationChange()
+            }
+        }
     }
 
     deinit {
         progressTimer?.invalidate()
+        if let observer = configChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     /// Reads basic title/artist/duration metadata from a local audio file synchronously.
@@ -51,6 +65,9 @@ public final class SetlistAudioPlayer: ObservableObject {
 
     @discardableResult
     public func play(filePath: String) -> Bool {
+        // Always stop any prior playback and remove mixer tap BEFORE validation so a failed switch never leaves a dual ring-buffer writer.
+        stopPlaybackInternal(clearTrack: true)
+
         let url = URL(fileURLWithPath: filePath)
         guard FileManager.default.fileExists(atPath: filePath) else {
             lastError = "File not found: \(url.lastPathComponent)"
@@ -63,7 +80,6 @@ public final class SetlistAudioPlayer: ObservableObject {
                 lastError = "Audio file is empty: \(url.lastPathComponent)"
                 return false
             }
-            stopPlaybackInternal(clearTrack: false)
 
             currentFile = file
             activeFilePath = filePath
@@ -105,24 +121,25 @@ public final class SetlistAudioPlayer: ObservableObject {
 
     public func pause() {
         guard isPlaying else { return }
-        currentTime = computeCurrentTime()
-        seekOffsetFrames = AVAudioFramePosition(currentTime * fileSampleRate)
-        scheduleGeneration &+= 1
-        playerNode.stop()
-        isPlaying = false
-        stopProgressTimer()
-        if tapInstalled {
-            engine.mainMixerNode.removeTap(onBus: 0)
-            tapInstalled = false
+        let pos = computeCurrentTime()
+        if duration > 0 && pos >= duration - 0.05 {
+            currentTime = 0
+            seekOffsetFrames = 0
+        } else {
+            currentTime = pos
+            let maxStart = max(0, fileLengthFrames - 1)
+            seekOffsetFrames = min(maxStart, max(0, AVAudioFramePosition(pos * fileSampleRate)))
         }
-        if engine.isRunning {
-            engine.stop()
-        }
+        stopPlaybackInternal(clearTrack: false)
     }
 
     @discardableResult
     public func resume() -> Bool {
-        guard !isPlaying, currentFile != nil else { return false }
+        guard !isPlaying, currentFile != nil, fileLengthFrames > 0 else { return false }
+        if seekOffsetFrames >= fileLengthFrames {
+            seekOffsetFrames = 0
+            currentTime = 0
+        }
         do {
             installTapIfNeeded()
             if !engine.isRunning {
@@ -229,9 +246,24 @@ public final class SetlistAudioPlayer: ObservableObject {
                 guard let self, self.scheduleGeneration == gen, self.isPlaying else { return }
                 // Tear down mixer tap and stop engine BEFORE notifying controller so system capture never shares the ring buffer
                 self.stopPlaybackInternal(clearTrack: false)
-                self.currentTime = self.duration
+                self.seekOffsetFrames = 0
+                self.currentTime = 0
                 self.onTrackFinished?()
             }
+        }
+    }
+
+    private func handleEngineConfigurationChange() {
+        guard isPlaying, let file = currentFile else { return }
+        let savedPos = computeCurrentTime()
+        let maxStart = max(0, fileLengthFrames - 1)
+        seekOffsetFrames = min(maxStart, max(0, AVAudioFramePosition(savedPos * fileSampleRate)))
+        currentTime = savedPos
+        stopPlaybackInternal(clearTrack: false)
+        engine.disconnectNodeOutput(playerNode)
+        engine.connect(playerNode, to: engine.mainMixerNode, format: file.processingFormat)
+        if !resume() {
+            onAudioInterrupted?()
         }
     }
 

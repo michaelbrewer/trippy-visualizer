@@ -220,17 +220,20 @@ final class SongQueueEngineTests: XCTestCase {
     }
 
     func testSongAutoSwitchModeMapping() {
-        XCTAssertEqual(SongAutoSwitchMode.from(advanceQueue: false, everySong: false), .pinsOnly)
-        XCTAssertEqual(SongAutoSwitchMode.from(advanceQueue: true, everySong: false), .popVisualQueue)
-        XCTAssertEqual(SongAutoSwitchMode.from(advanceQueue: true, everySong: true), .everySong)
-        XCTAssertEqual(SongAutoSwitchMode.from(advanceQueue: false, everySong: true), .everySong)
-
         XCTAssertFalse(SongAutoSwitchMode.pinsOnly.advanceQueueOnTrackChange)
         XCTAssertFalse(SongAutoSwitchMode.pinsOnly.switchOnEveryTrack)
         XCTAssertTrue(SongAutoSwitchMode.popVisualQueue.advanceQueueOnTrackChange)
         XCTAssertFalse(SongAutoSwitchMode.popVisualQueue.switchOnEveryTrack)
         XCTAssertTrue(SongAutoSwitchMode.everySong.advanceQueueOnTrackChange)
         XCTAssertTrue(SongAutoSwitchMode.everySong.switchOnEveryTrack)
+
+        // Marking a track key handled prevents retriggering when returning to Auto-Follow
+        var engine = SongQueueEngine(advanceQueueOnTrackChange: true)
+        _ = engine.enqueue(basePresetName: "Queued Visual")
+        let track = NowPlayingTrack(title: "Spiralling", artist: "Mefjus", source: "Apple Music", isPlaying: true)
+        engine.markTrackKeyHandled(track)
+        XCTAssertEqual(engine.handleTrackUpdate(track), .none)
+        XCTAssertEqual(engine.queue.count, 1)
     }
 
     func testSetlistDeckNavigationReorderRemoveAndPersistence() throws {
@@ -320,10 +323,11 @@ final class SongQueueEngineTests: XCTestCase {
         XCTAssertEqual(parsedPlain.title, "AmbientTrack01")
 
         let rawOutput = """
-        PID1\u{1E}Midnight City\u{1E}M83\u{1E}243.5
+        PID1\u{1E}Midnight City\u{1E}M83\u{1E}243,5
         malformed_line_without_separator
         \u{1E}MissingPID\u{1E}Artist\u{1E}100
-        PID2\u{1E}Resonance\u{1E}HOME\u{1E}not_a_number
+        PID2\u{1E}Resonance\u{1E}HOME\u{1E}NaN
+        PID3\u{1E}Genesis\u{1E}Justice\u{1E}inf
         """
         let entries = SetlistEntry.parseAppleMusicTracksOutput(
             rawOutput,
@@ -331,7 +335,7 @@ final class SongQueueEngineTests: XCTestCase {
             defaultBasePreset: "Flying Between Mountains",
             defaultOverlayPreset: "Star Swarm"
         )
-        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(entries.count, 3)
         XCTAssertEqual(entries[0].appleMusicPersistentID, "PID1")
         XCTAssertEqual(entries[0].appleMusicPlaylistName, "Liquid DNB")
         XCTAssertEqual(entries[0].title, "Midnight City")
@@ -341,5 +345,7 @@ final class SongQueueEngineTests: XCTestCase {
         XCTAssertEqual(entries[0].overlayPresetName, "Star Swarm")
         XCTAssertEqual(entries[1].appleMusicPersistentID, "PID2")
         XCTAssertNil(entries[1].durationSeconds)
+        XCTAssertEqual(entries[2].appleMusicPersistentID, "PID3")
+        XCTAssertNil(entries[2].durationSeconds)
     }
 }

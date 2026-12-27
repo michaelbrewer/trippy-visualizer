@@ -288,6 +288,14 @@ public struct SongQueueEngine: Equatable, Sendable {
         return .none
     }
 
+    /// Marks `track` as already handled (e.g. by Setlist mode) so switching back to Auto-Follow does not retrigger.
+    public mutating func markTrackKeyHandled(_ track: NowPlayingTrack?) {
+        guard let track, track.isPlaying else { return }
+        let key = track.normalizedKey
+        guard !key.isEmpty else { return }
+        lastTriggeredTrackKey = key
+    }
+
     /// Inserts or replaces an existing rule with the same normalized `matchQuery`.
     @discardableResult
     public mutating func upsertRule(
@@ -378,12 +386,6 @@ public enum SongAutoSwitchMode: String, CaseIterable, Codable, Sendable {
     public var switchOnEveryTrack: Bool {
         self == .everySong
     }
-
-    public static func from(advanceQueue: Bool, everySong: Bool) -> SongAutoSwitchMode {
-        if everySong { return .everySong }
-        if advanceQueue { return .popVisualQueue }
-        return .pinsOnly
-    }
 }
 
 public enum SetlistTrackSource: String, Codable, Equatable, Hashable, Sendable {
@@ -467,12 +469,19 @@ public struct SetlistEntry: Identifiable, Codable, Equatable, Hashable, Sendable
             let title = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
             guard !pid.isEmpty, !title.isEmpty else { continue }
             let artist = parts.count > 2 ? parts[2].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-            let duration = parts.count > 3 ? Double(parts[3].trimmingCharacters(in: .whitespacesAndNewlines)) : nil
+            let parsedDuration: Double?
+            if parts.count > 3,
+               let rawDuration = Double(parts[3].trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")),
+               rawDuration.isFinite, rawDuration > 0 {
+                parsedDuration = rawDuration
+            } else {
+                parsedDuration = nil
+            }
 
             entries.append(SetlistEntry(
                 title: title,
                 artist: artist,
-                durationSeconds: duration,
+                durationSeconds: parsedDuration,
                 source: .appleMusic,
                 appleMusicPersistentID: pid,
                 appleMusicPlaylistName: playlistName,

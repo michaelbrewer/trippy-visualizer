@@ -26,11 +26,9 @@ public enum MediaPlayerApp: String, Sendable {
 @MainActor
 public final class NowPlayingMonitor: NSObject, ObservableObject {
     @Published public private(set) var currentTrack: NowPlayingTrack?
+    @Published public private(set) var hasControllablePlayer: Bool = false
     @Published public private(set) var lastAutomationError: String?
     public var onTrackUpdate: ((NowPlayingTrack?) -> Void)?
-
-    private nonisolated static let spotifyBundleID = "com.spotify.client"
-    private nonisolated static let musicBundleID = "com.apple.Music"
 
     private static let observedNotifications: [Notification.Name] = [
         Notification.Name(NowPlayingTrack.appleMusicNotification),
@@ -38,6 +36,8 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
     ]
 
     nonisolated(unsafe) private var isObserving = false
+    private nonisolated(unsafe) var workspaceLaunchObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var workspaceTerminateObserver: NSObjectProtocol?
     private var probeTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var hasReceivedLiveNotification = false
@@ -50,12 +50,12 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
         if isObserving {
             DistributedNotificationCenter.default().removeObserver(self)
         }
-    }
-
-    public var hasControllablePlayer: Bool {
-        if currentTrack != nil { return true }
-        return !NSRunningApplication.runningApplications(withBundleIdentifier: Self.musicBundleID).isEmpty
-            || !NSRunningApplication.runningApplications(withBundleIdentifier: Self.spotifyBundleID).isEmpty
+        if let obs = workspaceLaunchObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
+        if let obs = workspaceTerminateObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
     }
 
     public func start() {
@@ -73,6 +73,23 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
             )
         }
 
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        workspaceLaunchObserver = wsCenter.addObserver(
+            forName: NSWorkspace.didLaunchApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshControllablePlayerState() }
+        }
+        workspaceTerminateObserver = wsCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshControllablePlayerState() }
+        }
+
+        refreshControllablePlayerState()
         probeRunningPlayersOnce()
     }
 
@@ -81,6 +98,14 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
         probeTask = nil
         refreshTask?.cancel()
         refreshTask = nil
+        if let obs = workspaceLaunchObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            workspaceLaunchObserver = nil
+        }
+        if let obs = workspaceTerminateObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            workspaceTerminateObserver = nil
+        }
         guard isObserving else { return }
         isObserving = false
         DistributedNotificationCenter.default().removeObserver(self)
@@ -113,27 +138,36 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
         Task { [weak self] in
             let result = await Self.runOsascriptAsync(script, arguments: [command.rawValue])
             guard let self else { return }
-            self.recordAutomationResult(result.stderr, appName: player.rawValue)
+            self.recordAutomationResult(result, appName: player.rawValue)
             if result.exitCode == 0 {
                 self.scheduleTrackRefresh(for: player, delaySeconds: 0.35)
             }
         }
     }
 
-    /// Lists user playlists from Apple Music (launches/queries Music only when explicitly requested).
+    /// Lists user and Apple Music subscription playlists (excludes master Library/Music system playlists).
     public func fetchAppleMusicPlaylists() async -> [String] {
         let script = """
         tell application id "com.apple.Music"
             set outLines to {}
-            repeat with p in user playlists
-                set end of outLines to (name of p as string)
+            repeat with p in playlists
+                set pClass to class of p as string
+                if pClass is not "library playlist" then
+                    set sk to "none"
+                    try
+                        set sk to special kind of p as string
+                    end try
+                    if sk is "none" then
+                        set end of outLines to (name of p as string)
+                    end if
+                end if
             end repeat
             set AppleScript's text item delimiters to linefeed
             return outLines as string
         end tell
         """
         let result = await Self.runOsascriptAsync(script, arguments: [], timeoutSeconds: 6.0)
-        recordAutomationResult(result.stderr, appName: MediaPlayerApp.appleMusic.rawValue)
+        recordAutomationResult(result, appName: MediaPlayerApp.appleMusic.rawValue)
         guard result.exitCode == 0 else { return [] }
 
         var seen = Set<String>()
@@ -147,7 +181,7 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
         return names
     }
 
-    /// Imports up to `limit` tracks from an Apple Music user playlist as Setlist entries.
+    /// Imports up to `limit` tracks from any Apple Music user or subscription playlist as Setlist entries.
     public func fetchAppleMusicTracks(
         playlistName: String,
         limit: Int = 50,
@@ -160,7 +194,7 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
             set pName to item 1 of argv
             set maxCount to (item 2 of argv) as integer
             tell application id "com.apple.Music"
-                set pl to first user playlist whose name is pName
+                set pl to first playlist whose name is pName
                 set trks to tracks of pl
                 set totalCount to count of trks
                 if totalCount > maxCount then set totalCount to maxCount
@@ -170,8 +204,15 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
                     set t to item i of trks
                     set pid to persistent ID of t as string
                     set tName to name of t as string
-                    set tArtist to artist of t as string
-                    set tDur to duration of t as string
+                    set tArtist to ""
+                    try
+                        set tArtist to artist of t as string
+                    end try
+                    set tDur to ""
+                    try
+                        set dVal to duration of t
+                        if dVal is not missing value then set tDur to ((round dVal) as integer as string)
+                    end try
                     set end of outLines to (pid & sep & tName & sep & tArtist & sep & tDur)
                 end repeat
                 set AppleScript's text item delimiters to linefeed
@@ -180,7 +221,7 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
         end run
         """
         let result = await Self.runOsascriptAsync(script, arguments: [playlistName, String(clampedLimit)], timeoutSeconds: 8.0)
-        recordAutomationResult(result.stderr, appName: MediaPlayerApp.appleMusic.rawValue)
+        recordAutomationResult(result, appName: MediaPlayerApp.appleMusic.rawValue)
         guard result.exitCode == 0 else { return [] }
 
         return SetlistEntry.parseAppleMusicTracksOutput(
@@ -192,7 +233,7 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
     }
 
     /// Plays a specific Apple Music track by its persistent ID, searching its originating playlist first
-    /// (required for Apple Music streaming playlists whose tracks aren't in `library playlist 1`).
+    /// (required for Apple Music user & subscription playlists whose tracks aren't in `library playlist 1`).
     public func playAppleMusicTrack(
         persistentID: String,
         playlistName: String? = nil,
@@ -208,7 +249,7 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
             tell application id "com.apple.Music"
                 if pName is not "" then
                     try
-                        play (first track of user playlist pName whose persistent ID is pid)
+                        play (first track of playlist pName whose persistent ID is pid)
                         return "ok"
                     end try
                 end if
@@ -216,11 +257,13 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
                     play (first track whose persistent ID is pid)
                     return "ok"
                 end try
-                repeat with pl in user playlists
-                    try
-                        play (first track of pl whose persistent ID is pid)
-                        return "ok"
-                    end try
+                repeat with pl in playlists
+                    if (class of pl as string) is not "library playlist" then
+                        try
+                            play (first track of pl whose persistent ID is pid)
+                            return "ok"
+                        end try
+                    end if
                 end repeat
                 return "not_found"
             end tell
@@ -229,12 +272,10 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
         Task { [weak self] in
             let result = await Self.runOsascriptAsync(script, arguments: [trimmed, safePlaylist], timeoutSeconds: 6.0)
             guard let self else { return }
-            self.recordAutomationResult(result.stderr, appName: MediaPlayerApp.appleMusic.rawValue)
+            self.recordAutomationResult(result, appName: MediaPlayerApp.appleMusic.rawValue)
             let status = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
             if result.exitCode != 0 {
-                if let err = self.lastAutomationError {
-                    onError?(err)
-                }
+                onError?(self.lastAutomationError ?? "Apple Music playback failed")
             } else if status == "not_found" {
                 onError?("Track not found in Apple Music playlists")
             } else {
@@ -245,25 +286,38 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
 
     // MARK: - Private
 
+    private func refreshControllablePlayerState() {
+        let running = !NSRunningApplication.runningApplications(withBundleIdentifier: MediaPlayerApp.appleMusic.bundleID).isEmpty
+            || !NSRunningApplication.runningApplications(withBundleIdentifier: MediaPlayerApp.spotify.bundleID).isEmpty
+        hasControllablePlayer = (currentTrack != nil) || running
+    }
+
     private func preferredControllablePlayer() -> MediaPlayerApp? {
         if let source = currentTrack?.source {
             if source == MediaPlayerApp.spotify.rawValue { return .spotify }
             if source == MediaPlayerApp.appleMusic.rawValue { return .appleMusic }
         }
-        if !NSRunningApplication.runningApplications(withBundleIdentifier: Self.musicBundleID).isEmpty {
+        if !NSRunningApplication.runningApplications(withBundleIdentifier: MediaPlayerApp.appleMusic.bundleID).isEmpty {
             return .appleMusic
         }
-        if !NSRunningApplication.runningApplications(withBundleIdentifier: Self.spotifyBundleID).isEmpty {
+        if !NSRunningApplication.runningApplications(withBundleIdentifier: MediaPlayerApp.spotify.bundleID).isEmpty {
             return .spotify
         }
         return nil
     }
 
-    private func recordAutomationResult(_ stderr: String, appName: String) {
-        if stderr.contains("-1743") || stderr.localizedCaseInsensitiveContains("Not authorized to send Apple events") {
-            lastAutomationError = "Allow \(appName) control in System Settings → Privacy & Security → Automation"
-        } else {
+    private func recordAutomationResult(_ result: ScriptResult, appName: String) {
+        if result.exitCode == 0 {
             lastAutomationError = nil
+            return
+        }
+        if result.stderr.contains("-1743") || result.stderr.localizedCaseInsensitiveContains("Not authorized to send Apple events") {
+            lastAutomationError = "Allow \(appName) control in System Settings → Privacy & Security → Automation"
+        } else if result.timedOut {
+            lastAutomationError = "\(appName) did not respond in time"
+        } else {
+            let trimmed = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            lastAutomationError = trimmed.isEmpty ? "\(appName) command failed" : "\(appName) error: \(trimmed)"
         }
     }
 
@@ -301,16 +355,18 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
         hasReceivedLiveNotification = true
         if let track {
             currentTrack = track
+            refreshControllablePlayerState()
             onTrackUpdate?(track)
         } else if isStopped, currentTrack?.source == sourceName {
             currentTrack = nil
+            refreshControllablePlayerState()
             onTrackUpdate?(nil)
         }
     }
 
     private func probeRunningPlayersOnce() {
-        let spotifyRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: Self.spotifyBundleID).isEmpty
-        let musicRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: Self.musicBundleID).isEmpty
+        let spotifyRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: MediaPlayerApp.spotify.bundleID).isEmpty
+        let musicRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: MediaPlayerApp.appleMusic.bundleID).isEmpty
         guard spotifyRunning || musicRunning else { return }
 
         probeTask?.cancel()
@@ -330,6 +386,7 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
             let chosen = candidates.first(where: { $0.isPlaying }) ?? candidates.first
             guard let chosen, let self, !self.hasReceivedLiveNotification, self.currentTrack == nil else { return }
             self.currentTrack = chosen
+            self.refreshControllablePlayerState()
             self.onTrackUpdate?(chosen)
         }
     }
@@ -362,10 +419,11 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
         let exitCode: Int32
         let stdout: String
         let stderr: String
+        let timedOut: Bool
     }
 
-    /// Runs `osascript` on a non-cooperative GCD queue with cancellation termination and a safety timeout
-    /// so stalled AppleEvents dialogs never wedge Swift Concurrency threads.
+    /// Runs `osascript` on a non-cooperative GCD queue with lock-guarded cancellation, concurrent pipe draining
+    /// (prevents >64 KB stderr deadlock), and a safety timeout so stalled dialogs never wedge Swift Concurrency.
     private nonisolated static func runOsascriptAsync(
         _ script: String,
         arguments: [String],
@@ -374,7 +432,18 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
         final class ProcessBox: @unchecked Sendable {
             let lock = NSLock()
             var process: Process?
+            var cancelled = false
+            var timedOut = false
+            var didStart = false
+            var didExit = false
             var didResume = false
+
+            func terminateIfRunning() {
+                lock.lock()
+                let proc = (didStart && !didExit) ? process : nil
+                lock.unlock()
+                proc?.terminate()
+            }
         }
         let box = ProcessBox()
 
@@ -391,10 +460,6 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
                 }
 
                 DispatchQueue.global(qos: .userInitiated).async {
-                    if Task.isCancelled {
-                        finish(ScriptResult(exitCode: -1, stdout: "", stderr: ""))
-                        return
-                    }
                     let process = Process()
                     process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
                     process.arguments = ["-e", script] + arguments
@@ -405,41 +470,71 @@ public final class NowPlayingMonitor: NSObject, ObservableObject {
                     process.standardError = stderrPipe
 
                     box.lock.lock()
+                    if box.cancelled {
+                        box.lock.unlock()
+                        finish(ScriptResult(exitCode: -1, stdout: "", stderr: "", timedOut: false))
+                        return
+                    }
                     box.process = process
+                    do {
+                        try process.run()
+                        box.didStart = true
+                    } catch {
+                        box.lock.unlock()
+                        finish(ScriptResult(exitCode: -1, stdout: "", stderr: error.localizedDescription, timedOut: false))
+                        return
+                    }
                     box.lock.unlock()
 
                     let timeoutItem = DispatchWorkItem {
-                        if process.isRunning {
-                            process.terminate()
-                        }
+                        box.lock.lock()
+                        box.timedOut = true
+                        box.lock.unlock()
+                        box.terminateIfRunning()
                     }
                     DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutItem)
 
-                    do {
-                        try process.run()
-                    } catch {
-                        timeoutItem.cancel()
-                        finish(ScriptResult(exitCode: -1, stdout: "", stderr: error.localizedDescription))
-                        return
+                    // Drain stdout & stderr concurrently to prevent pipe-buffer deadlock
+                    final class DataBox: @unchecked Sendable { var data = Data() }
+                    let outBox = DataBox()
+                    let errBox = DataBox()
+                    let readGroup = DispatchGroup()
+
+                    readGroup.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        outBox.data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+                        readGroup.leave()
+                    }
+                    readGroup.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        errBox.data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                        readGroup.leave()
                     }
 
-                    let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                    let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                    readGroup.wait()
                     process.waitUntilExit()
                     timeoutItem.cancel()
 
-                    let stdout = String(data: outData, encoding: .utf8) ?? ""
-                    let stderr = String(data: errData, encoding: .utf8) ?? ""
-                    finish(ScriptResult(exitCode: process.terminationStatus, stdout: stdout, stderr: stderr))
+                    box.lock.lock()
+                    box.didExit = true
+                    let wasTimedOut = box.timedOut
+                    box.lock.unlock()
+
+                    let stdout = String(data: outBox.data, encoding: .utf8) ?? ""
+                    let stderr = String(data: errBox.data, encoding: .utf8) ?? ""
+                    finish(ScriptResult(
+                        exitCode: wasTimedOut ? -2 : process.terminationStatus,
+                        stdout: stdout,
+                        stderr: stderr,
+                        timedOut: wasTimedOut
+                    ))
                 }
             }
         } onCancel: {
             box.lock.lock()
-            let proc = box.process
+            box.cancelled = true
             box.lock.unlock()
-            if let proc, proc.isRunning {
-                proc.terminate()
-            }
+            box.terminateIfRunning()
         }
     }
 }
