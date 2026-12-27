@@ -356,3 +356,230 @@ public struct SongQueueEngine: Equatable, Sendable {
         defaults.set(data, forKey: key)
     }
 }
+
+/// High-level policy for what happens when a new external song starts in Auto-Follow mode.
+public enum SongAutoSwitchMode: String, CaseIterable, Codable, Sendable {
+    case pinsOnly = "Pins Only"
+    case popVisualQueue = "Pop Queue"
+    case everySong = "Every Song"
+
+    public var advanceQueueOnTrackChange: Bool {
+        self != .pinsOnly
+    }
+
+    public var switchOnEveryTrack: Bool {
+        self == .everySong
+    }
+
+    public static func from(advanceQueue: Bool, everySong: Bool) -> SongAutoSwitchMode {
+        if everySong { return .everySong }
+        if advanceQueue { return .popVisualQueue }
+        return .pinsOnly
+    }
+}
+
+public enum SetlistTrackSource: String, Codable, Equatable, Hashable, Sendable {
+    case localFile = "Local File"
+    case appleMusic = "Apple Music"
+}
+
+/// A single song paired 1-to-1 with a base visual and optional Layer 2 overlay inside the Setlist Player.
+public struct SetlistEntry: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public let id: UUID
+    public var title: String
+    public var artist: String
+    public var durationSeconds: Double?
+    public var source: SetlistTrackSource
+    public var filePath: String?
+    public var appleMusicPersistentID: String?
+    public var basePresetName: String
+    public var overlayPresetName: String?
+
+    public init(
+        id: UUID = UUID(),
+        title: String,
+        artist: String = "",
+        durationSeconds: Double? = nil,
+        source: SetlistTrackSource,
+        filePath: String? = nil,
+        appleMusicPersistentID: String? = nil,
+        basePresetName: String,
+        overlayPresetName: String? = nil
+    ) {
+        self.id = id
+        self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.artist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.durationSeconds = durationSeconds
+        self.source = source
+        self.filePath = filePath
+        self.appleMusicPersistentID = appleMusicPersistentID
+        self.basePresetName = basePresetName
+        self.overlayPresetName = overlayPresetName
+    }
+
+    public var displayTitle: String {
+        artist.isEmpty ? title : "\(title) — \(artist)"
+    }
+
+    public var normalizedKey: String {
+        let normArtist = SongQueueEngine.normalize(artist)
+        let normTitle = SongQueueEngine.normalize(title)
+        if !normArtist.isEmpty && !normTitle.isEmpty {
+            return "\(normArtist) - \(normTitle)"
+        }
+        return normTitle.isEmpty ? normArtist : normTitle
+    }
+}
+
+/// Pure, testable state machine for the ordered Setlist Player queue (`[Song] -> [Base + Overlay]`).
+public struct SetlistDeckEngine: Equatable, Sendable {
+    public static let entriesDefaultsKey = "tv.setlistEntries"
+
+    public var entries: [SetlistEntry]
+    public private(set) var activeIndex: Int?
+
+    public init(entries: [SetlistEntry] = [], activeIndex: Int? = nil) {
+        self.entries = entries
+        if let activeIndex, entries.indices.contains(activeIndex) {
+            self.activeIndex = activeIndex
+        } else {
+            self.activeIndex = nil
+        }
+    }
+
+    public var activeEntry: SetlistEntry? {
+        guard let activeIndex, entries.indices.contains(activeIndex) else { return nil }
+        return entries[activeIndex]
+    }
+
+    public mutating func append(_ newEntries: [SetlistEntry]) {
+        entries.append(contentsOf: newEntries)
+    }
+
+    @discardableResult
+    public mutating func select(index: Int) -> SetlistEntry? {
+        guard entries.indices.contains(index) else { return nil }
+        activeIndex = index
+        return entries[index]
+    }
+
+    @discardableResult
+    public mutating func select(id: UUID) -> SetlistEntry? {
+        guard let idx = entries.firstIndex(where: { $0.id == id }) else { return nil }
+        return select(index: idx)
+    }
+
+    @discardableResult
+    public mutating func next() -> SetlistEntry? {
+        guard !entries.isEmpty else {
+            activeIndex = nil
+            return nil
+        }
+        let nextIdx = activeIndex.map { ($0 + 1) % entries.count } ?? 0
+        activeIndex = nextIdx
+        return entries[nextIdx]
+    }
+
+    @discardableResult
+    public mutating func previous() -> SetlistEntry? {
+        guard !entries.isEmpty else {
+            activeIndex = nil
+            return nil
+        }
+        let prevIdx = activeIndex.map { ($0 - 1 + entries.count) % entries.count } ?? 0
+        activeIndex = prevIdx
+        return entries[prevIdx]
+    }
+
+    public mutating func remove(id: UUID) {
+        guard let idx = entries.firstIndex(where: { $0.id == id }) else { return }
+        entries.remove(at: idx)
+        guard let current = activeIndex else { return }
+        if entries.isEmpty {
+            activeIndex = nil
+        } else if idx == current {
+            activeIndex = nil
+        } else if idx < current {
+            activeIndex = current - 1
+        }
+    }
+
+    public mutating func move(id: UUID, by offset: Int) {
+        guard offset != 0,
+              let idx = entries.firstIndex(where: { $0.id == id }) else { return }
+        let target = idx + offset
+        guard entries.indices.contains(target) else { return }
+        let item = entries.remove(at: idx)
+        entries.insert(item, at: target)
+
+        if let current = activeIndex {
+            if current == idx {
+                activeIndex = target
+            } else if idx < current && target >= current {
+                activeIndex = current - 1
+            } else if idx > current && target <= current {
+                activeIndex = current + 1
+            }
+        }
+    }
+
+    public mutating func updateVisual(id: UUID, basePresetName: String, overlayPresetName: String?) {
+        guard let idx = entries.firstIndex(where: { $0.id == id }) else { return }
+        entries[idx].basePresetName = basePresetName
+        entries[idx].overlayPresetName = overlayPresetName
+    }
+
+    public mutating func clear() {
+        entries.removeAll()
+        activeIndex = nil
+    }
+
+    /// Returns the index of an Apple Music entry matching `track`, preferring the next track after `activeIndex`.
+    public func matchingAppleMusicIndex(for track: NowPlayingTrack) -> Int? {
+        guard track.source == "Apple Music" else { return nil }
+        let key = track.normalizedKey
+        let normTitle = SongQueueEngine.normalize(track.title)
+        guard !key.isEmpty || !normTitle.isEmpty else { return nil }
+
+        let matches: (SetlistEntry) -> Bool = { entry in
+            guard entry.source == .appleMusic else { return false }
+            if !key.isEmpty && entry.normalizedKey == key { return true }
+            return !normTitle.isEmpty && SongQueueEngine.normalize(entry.title) == normTitle
+        }
+
+        if let current = activeIndex {
+            let nextIdx = current + 1
+            if entries.indices.contains(nextIdx), matches(entries[nextIdx]) {
+                return nextIdx
+            }
+        }
+        return entries.firstIndex(where: matches)
+    }
+
+    // MARK: - Persistence
+
+    public static func encodeEntries(_ entries: [SetlistEntry]) throws -> Data {
+        try JSONEncoder().encode(entries)
+    }
+
+    public static func decodeEntries(from data: Data) throws -> [SetlistEntry] {
+        try JSONDecoder().decode([SetlistEntry].self, from: data)
+    }
+
+    public static func loadEntries(
+        from defaults: UserDefaults = .standard,
+        key: String = entriesDefaultsKey
+    ) -> [SetlistEntry] {
+        guard let data = defaults.data(forKey: key) else { return [] }
+        return (try? decodeEntries(from: data)) ?? []
+    }
+
+    public static func saveEntries(
+        _ entries: [SetlistEntry],
+        to defaults: UserDefaults = .standard,
+        key: String = entriesDefaultsKey
+    ) {
+        guard let data = try? encodeEntries(entries) else { return }
+        defaults.set(data, forKey: key)
+    }
+}

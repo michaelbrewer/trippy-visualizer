@@ -1,15 +1,19 @@
 import AudioDSP
 import SwiftUI
+import UniformTypeIdentifiers
 
 public struct VisualizerHUDView: View {
     @ObservedObject var controller: VisualizerController
     @ObservedObject var library: PresetLibrary
     @ObservedObject var nowPlaying: NowPlayingMonitor
+    @ObservedObject var setlistPlayer: SetlistAudioPlayer
+    @State private var isDropTargeted = false
 
     public init(controller: VisualizerController) {
         self.controller = controller
         self.library = controller.presetLibrary
         self.nowPlaying = controller.nowPlayingMonitor
+        self.setlistPlayer = controller.setlistPlayer
     }
 
     public var body: some View {
@@ -49,22 +53,7 @@ public struct VisualizerHUDView: View {
         VStack(spacing: 0) {
             dualScreenHeader
             Divider().opacity(0.35)
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 12) {
-                    analyzerSection
-                    Divider().opacity(0.25)
-                    nowPlayingAndQueueSection
-                    Divider().opacity(0.25)
-                    audioSourceSection
-                    Divider().opacity(0.25)
-                    overlayLayerSection
-                    Divider().opacity(0.25)
-                    tuningSection
-                    Divider().opacity(0.25)
-                    cycleAndPresetsSection(presetListMinHeight: 160, presetListMaxHeight: 280)
-                }
-                .padding(14)
-            }
+            tabbedControlsBody(isDualScreen: true)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
@@ -121,12 +110,17 @@ public struct VisualizerHUDView: View {
     // MARK: - Top Floating Pill
 
     private var topBar: some View {
-        HStack(spacing: 10) {
-            nowPlayingStrip(maxTitleWidth: 280)
+        HStack(spacing: 9) {
+            nowPlayingStrip(maxTitleWidth: 220)
 
             Divider().frame(height: 16)
 
             transportControls(compact: false)
+
+            if let media = controller.topBarMediaInfo {
+                Divider().frame(height: 16)
+                topBarMediaCluster(media)
+            }
 
             Divider().frame(height: 16)
 
@@ -179,6 +173,57 @@ public struct VisualizerHUDView: View {
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 1))
         .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
+    }
+
+    private func topBarMediaCluster(_ media: TopBarMediaInfo) -> some View {
+        HStack(spacing: 5) {
+            Button {
+                controller.selectedInspectorTab = .songs
+                if !controller.isControlsExpanded {
+                    controller.isControlsExpanded = true
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: media.isLocalSetlist ? "music.note.list" : "music.note")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(media.isPlaying ? .green : .orange)
+                    Text(media.title)
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 130, alignment: .leading)
+                }
+            }
+            .buttonStyle(.plain)
+            .help("\(media.title) — \(media.subtitle) (click to open Songs tab)")
+
+            compactIconButton("backward.end.fill", help: "Previous Song") {
+                controller.previousMediaTrack()
+            }
+            compactIconButton(media.isPlaying ? "pause.fill" : "play.fill", help: media.isPlaying ? "Pause Song" : "Play Song") {
+                controller.toggleMediaPlayPause()
+            }
+            compactIconButton("forward.end.fill", help: "Next Song") {
+                controller.nextMediaTrack()
+            }
+
+            if media.canPin {
+                Button {
+                    controller.pinCurrentVisualToCurrentSong()
+                } label: {
+                    Image(systemName: media.isPinned ? "pin.fill" : "pin")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(media.isPinned ? .cyan : .secondary)
+                        .frame(width: 20, height: 20)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(media.isPinned ? Color.cyan.opacity(0.2) : Color.white.opacity(0.08))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(media.isPinned ? "Update visual pinned to this song" : "Pin current visual to this song")
+            }
+        }
     }
 
     // MARK: - Shared Header & Display Controls
@@ -269,37 +314,769 @@ public struct VisualizerHUDView: View {
         }
     }
 
-    // MARK: - Collapsible Fine-Tuning & Preset Drawer
+    // MARK: - Collapsible Tabbed Inspector Drawer
 
     private var inspectorPanel: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 11) {
-                analyzerSection
-                if controller.isDualScreenAvailable {
-                    Divider().opacity(0.25)
-                    dualScreenSection
+        tabbedControlsBody(isDualScreen: false)
+            .frame(width: 344)
+            .frame(maxHeight: 680)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(.white.opacity(0.15), lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.55), radius: 18, y: 6)
+    }
+
+    private func tabbedControlsBody(isDualScreen: Bool) -> some View {
+        VStack(spacing: 0) {
+            Picker("Section", selection: $controller.selectedInspectorTab) {
+                ForEach(InspectorTab.allCases, id: \.self) { tab in
+                    Text(tab.rawValue).tag(tab)
                 }
-                Divider().opacity(0.25)
-                nowPlayingAndQueueSection
-                Divider().opacity(0.25)
-                audioSourceSection
-                Divider().opacity(0.25)
-                overlayLayerSection
-                Divider().opacity(0.25)
-                tuningSection
-                Divider().opacity(0.25)
-                cycleAndPresetsSection(presetListMinHeight: 110, presetListMaxHeight: 155)
             }
-            .padding(14)
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .padding(.horizontal, 14)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
+
+            Divider().opacity(0.25)
+
+            ScrollView(.vertical, showsIndicators: isDualScreen) {
+                VStack(alignment: .leading, spacing: 12) {
+                    switch controller.selectedInspectorTab {
+                    case .visuals:
+                        overlayLayerSection
+                        Divider().opacity(0.25)
+                        cycleAndPresetsSection(
+                            presetListMinHeight: isDualScreen ? 260 : 210,
+                            presetListMaxHeight: isDualScreen ? 420 : 320
+                        )
+                    case .songs:
+                        songsTabContent(isDualScreen: isDualScreen)
+                    case .sound:
+                        analyzerSection
+                        if !isDualScreen && controller.isDualScreenAvailable {
+                            Divider().opacity(0.25)
+                            dualScreenSection
+                        }
+                        Divider().opacity(0.25)
+                        audioSourceSection
+                        Divider().opacity(0.25)
+                        tuningSection
+                    }
+                }
+                .padding(14)
+            }
         }
-        .frame(width: 322)
-        .frame(maxHeight: 710)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(.white.opacity(0.15), lineWidth: 1)
+    }
+
+    // MARK: - Songs Tab (Hybrid: Auto-Follow + Setlist Mini Player)
+
+    private func songsTabContent(isDualScreen: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("Songs Mode", selection: $controller.songsPanelMode) {
+                ForEach(SongsPanelMode.allCases, id: \.self) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+
+            if controller.songsPanelMode == .autoFollow {
+                autoFollowSection
+            } else {
+                setlistPlayerSection(isDualScreen: isDualScreen)
+            }
+        }
+    }
+
+    private var autoFollowSection: some View {
+        let track = nowPlaying.currentTrack
+        let matchedRule = controller.currentTrackMatchingRule
+
+        return VStack(alignment: .leading, spacing: 9) {
+            // Compact Now Playing + Mini Remote Card
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let track {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(track.isPlaying ? Color.green : Color.orange)
+                                    .frame(width: 6, height: 6)
+                                Text(track.title)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            Text(track.artist.isEmpty ? track.source : "\(track.artist) · \(track.source)")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        } else {
+                            Text("Waiting for Apple Music or Spotify")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Text("YouTube/browser audio reacts live via System Audio — or use Setlist Player for local files.")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.secondary.opacity(0.85))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if nowPlaying.hasControllablePlayer {
+                        HStack(spacing: 4) {
+                            compactIconButton("backward.end.fill", help: "Previous Track") {
+                                nowPlaying.sendTransportCommand(.previousTrack)
+                            }
+                            Button {
+                                nowPlaying.sendTransportCommand(.playPause)
+                            } label: {
+                                Image(systemName: (track?.isPlaying ?? false) ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.black)
+                                    .frame(width: 24, height: 24)
+                                    .background(Color.white, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Play / Pause")
+                            compactIconButton("forward.end.fill", help: "Next Track") {
+                                nowPlaying.sendTransportCommand(.nextTrack)
+                            }
+                        }
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    Button {
+                        controller.pinCurrentVisualToCurrentSong()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "pin.fill")
+                            Text(matchedRule != nil ? "Update Song Pin" : "Pin Visual to Song")
+                                .lineLimit(1)
+                        }
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(track != nil ? Color.purple.opacity(0.6) : Color.white.opacity(0.08))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(track == nil || library.currentPreset == nil)
+                    .help("Always load the current base + overlay visual when this song plays")
+
+                    Button {
+                        controller.queueCurrentVisual()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "text.badge.plus")
+                            Text("Queue Visual")
+                                .lineLimit(1)
+                        }
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(Color.white.opacity(0.11))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(library.currentPreset == nil)
+                    .help("Queue the current visual to activate on the next song")
+                }
+            }
+            .padding(9)
+            .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 10))
+
+            // Single clean On New Song policy picker
+            HStack(spacing: 8) {
+                Text("On New Song")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Picker("On New Song", selection: $controller.autoSwitchMode) {
+                    ForEach(SongAutoSwitchMode.allCases, id: \.self) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.mini)
+            }
+
+            // Next Visuals Queue
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("NEXT VISUALS (\(controller.queuedVisuals.count))")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if !controller.queuedVisuals.isEmpty {
+                        Button("Clear") {
+                            controller.clearQueuedVisuals()
+                        }
+                        .font(.system(size: 10))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+
+                if controller.queuedVisuals.isEmpty {
+                    Text("Empty — tap + on any preset in the Visuals tab to line up visuals for upcoming songs.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(controller.queuedVisuals.enumerated()), id: \.element.id) { idx, item in
+                            HStack(spacing: 6) {
+                                Text("+\(idx + 1)")
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                Text(item.basePresetName)
+                                    .font(.system(size: 10.5))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                if let overlay = item.overlayPresetName {
+                                    Text("+ \(overlay)")
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(.cyan)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                Button {
+                                    controller.removeQueuedVisual(id: item.id)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+                }
+            }
+
+            Divider().opacity(0.25)
+
+            // Saved Song Pins
+            VStack(alignment: .leading, spacing: 5) {
+                Text("SAVED SONG PINS (\(controller.songRules.count))")
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(0.8)
+                    .foregroundStyle(.secondary)
+
+                if controller.songRules.isEmpty {
+                    Text("No pinned songs yet — play a track in Apple Music or Spotify and click Pin Visual to Song.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(controller.songRules) { rule in
+                            HStack(spacing: 6) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(rule.matchQuery)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                    HStack(spacing: 4) {
+                                        Text("→ \(rule.basePresetName)")
+                                            .font(.system(size: 9.5))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        if let overlay = rule.overlayPresetName {
+                                            Text("+ \(overlay)")
+                                                .font(.system(size: 9.5))
+                                                .foregroundStyle(.cyan)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                }
+                                Spacer(minLength: 4)
+                                Button {
+                                    controller.removeSongRule(id: rule.id)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Delete saved song pin")
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(Color.purple.opacity(0.16), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Setlist Mini Media Player
+
+    private func setlistPlayerSection(isDualScreen: Bool) -> some View {
+        let activeEntry = controller.activeSetlistEntry
+        let isLocalPlaying = setlistPlayer.isPlaying
+        let isActivePlaying: Bool = {
+            guard let activeEntry else { return false }
+            if activeEntry.source == .localFile { return isLocalPlaying }
+            return nowPlaying.currentTrack?.isPlaying ?? false
+        }()
+
+        return VStack(alignment: .leading, spacing: 9) {
+            // Built-in Mini Player Deck
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let activeEntry {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(isActivePlaying ? Color.green : Color.orange)
+                                    .frame(width: 6, height: 6)
+                                Text(activeEntry.title)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            Text(activeEntry.artist.isEmpty ? activeEntry.source.rawValue : "\(activeEntry.artist) · \(activeEntry.source.rawValue)")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        } else {
+                            Text("Setlist Mini Player")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text("Add local MP3/M4A/FLAC/WAV files or an Apple Music playlist.")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 4) {
+                        compactIconButton("backward.end.fill", help: "Previous Setlist Song") {
+                            controller.previousSetlistTrack()
+                        }
+                        .disabled(controller.setlistEntries.isEmpty)
+
+                        Button {
+                            controller.toggleSetlistPlayPause()
+                        } label: {
+                            Image(systemName: isActivePlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.black)
+                                .frame(width: 26, height: 26)
+                                .background(
+                                    controller.setlistEntries.isEmpty ? Color.white.opacity(0.3) : Color.white,
+                                    in: Circle()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(controller.setlistEntries.isEmpty)
+                        .help(isActivePlaying ? "Pause" : "Play Setlist")
+
+                        compactIconButton("forward.end.fill", help: "Next Setlist Song") {
+                            controller.nextSetlistTrack()
+                        }
+                        .disabled(controller.setlistEntries.isEmpty)
+                    }
+                }
+
+                if controller.isLocalSetlistPlaybackSelected && setlistPlayer.duration > 0 {
+                    VStack(spacing: 3) {
+                        Slider(
+                            value: Binding(
+                                get: { setlistPlayer.currentTime },
+                                set: { controller.seekSetlist(to: $0) }
+                            ),
+                            in: 0...max(0.1, setlistPlayer.duration)
+                        )
+                        .controlSize(.mini)
+
+                        HStack {
+                            Text(formatDuration(setlistPlayer.currentTime))
+                            Spacer()
+                            if let activeEntry {
+                                Text("\(activeEntry.basePresetName)\(activeEntry.overlayPresetName.map { " + \($0)" } ?? "")")
+                                    .foregroundStyle(.cyan)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            Spacer()
+                            Text(formatDuration(setlistPlayer.duration))
+                        }
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    }
+                } else if let activeEntry {
+                    Text("Visual: \(activeEntry.basePresetName)\(activeEntry.overlayPresetName.map { " + \($0)" } ?? "")")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.cyan)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .padding(9)
+            .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(isActivePlaying ? Color.green.opacity(0.35) : Color.white.opacity(0.1), lineWidth: 1)
+            )
+
+            // Add Songs Toolbar
+            HStack(spacing: 6) {
+                Button {
+                    controller.addLocalAudioFiles()
+                } label: {
+                    Label("Audio Files", systemImage: "plus")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4.5)
+                        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .help("Add local MP3, M4A, WAV, FLAC, or AIFF files")
+
+                Menu {
+                    if controller.isLoadingAppleMusicPlaylists {
+                        Text("Loading Apple Music playlists…")
+                    } else if controller.appleMusicPlaylists.isEmpty {
+                        Button("Load Apple Music Playlists") {
+                            controller.refreshAppleMusicPlaylists()
+                        }
+                    } else {
+                        ForEach(controller.appleMusicPlaylists, id: \.self) { name in
+                            Button(name) {
+                                controller.importAppleMusicPlaylist(name)
+                            }
+                        }
+                        Divider()
+                        Button("Refresh Playlists") {
+                            controller.refreshAppleMusicPlaylists()
+                        }
+                    }
+                } label: {
+                    Label("Apple Music", systemImage: "music.note.list")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4.5)
+                        .background(Color.purple.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+
+                Spacer(minLength: 4)
+
+                if !controller.setlistEntries.isEmpty {
+                    Button("Clear") {
+                        controller.clearSetlist()
+                    }
+                    .font(.system(size: 10))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                }
+            }
+
+            if let status = controller.setlistStatusMessage {
+                Text(status)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+
+            // Paired Song -> Visual Queue (also supports drag-and-drop audio files)
+            Group {
+                if controller.setlistEntries.isEmpty {
+                    VStack(spacing: 6) {
+                        Image(systemName: "music.note.list")
+                            .font(.system(size: 20))
+                            .foregroundStyle(.secondary)
+                        Text("Drop MP3 / M4A / FLAC / WAV files here")
+                            .font(.system(size: 11, weight: .medium))
+                        Text("Every song gets its own Base Visual + Layer 2 Overlay picker.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+                    .padding(.horizontal, 12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(isDropTargeted ? Color.purple.opacity(0.22) : Color.black.opacity(0.2))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(
+                                isDropTargeted ? Color.purple : Color.white.opacity(0.14),
+                                style: StrokeStyle(lineWidth: 1, dash: [5, 4])
+                            )
+                    )
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 6) {
+                            ForEach(Array(controller.setlistEntries.enumerated()), id: \.element.id) { idx, entry in
+                                setlistEntryRow(entry: entry, index: idx)
+                            }
+                        }
+                    }
+                    .frame(minHeight: isDualScreen ? 240 : 190, maxHeight: isDualScreen ? 420 : 320)
+                }
+            }
+            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                handleAudioFileDrop(providers: providers)
+            }
+        }
+    }
+
+    private func setlistEntryRow(entry: SetlistEntry, index: Int) -> some View {
+        let isActive = controller.activeSetlistIndex == index
+        let customPresets = library.presets.filter { $0.kind == .customShader }
+        let favoritePresets = library.presets.filter { library.favorites.contains($0.name) && $0.kind != .customShader }
+        let sampleMilkPresets = library.presets.filter { $0.kind == .milkdrop }.prefix(25)
+
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Button {
+                    controller.playSetlistEntry(index: index)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: isActive ? "speaker.wave.2.fill" : "play.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(isActive ? .green : .secondary)
+                            .frame(width: 12)
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(entry.title)
+                                .font(.system(size: 11, weight: isActive ? .bold : .medium))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            HStack(spacing: 4) {
+                                if !entry.artist.isEmpty {
+                                    Text(entry.artist)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                                Text(entry.source == .localFile ? "Local" : "Music")
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 0.5)
+                                    .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 3))
+                            }
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 4)
+
+                if let dur = entry.durationSeconds, dur > 0 {
+                    Text(formatDuration(dur))
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 2) {
+                    Button {
+                        controller.moveSetlistEntry(id: entry.id, by: -1)
+                    } label: {
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 16, height: 16)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(index == 0)
+
+                    Button {
+                        controller.moveSetlistEntry(id: entry.id, by: 1)
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 16, height: 16)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(index >= controller.setlistEntries.count - 1)
+
+                    Button {
+                        controller.removeSetlistEntry(id: entry.id)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 16, height: 16)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            // Inline Base Visual & Layer 2 Overlay selectors (lightweight Menu per row for 60fps UI)
+            HStack(spacing: 6) {
+                Menu {
+                    if let current = library.currentPreset {
+                        Button("Use Current (\(current.name))") {
+                            controller.updateSetlistEntryVisual(
+                                id: entry.id,
+                                basePresetName: current.name,
+                                overlayPresetName: controller.activeOverlayPreset?.name
+                            )
+                        }
+                        Divider()
+                    }
+                    if !customPresets.isEmpty {
+                        Section("Custom Scenes") {
+                            ForEach(customPresets) { preset in
+                                Button(preset.name) {
+                                    controller.updateSetlistEntryVisual(
+                                        id: entry.id,
+                                        basePresetName: preset.name,
+                                        overlayPresetName: entry.overlayPresetName
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if !favoritePresets.isEmpty {
+                        Section("Favorites") {
+                            ForEach(favoritePresets) { preset in
+                                Button(preset.name) {
+                                    controller.updateSetlistEntryVisual(
+                                        id: entry.id,
+                                        basePresetName: preset.name,
+                                        overlayPresetName: entry.overlayPresetName
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if !sampleMilkPresets.isEmpty {
+                        Menu("MilkDrop Presets") {
+                            ForEach(Array(sampleMilkPresets)) { preset in
+                                Button(preset.name) {
+                                    controller.updateSetlistEntryVisual(
+                                        id: entry.id,
+                                        basePresetName: preset.name,
+                                        overlayPresetName: entry.overlayPresetName
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.purple)
+                        Text(entry.basePresetName)
+                            .font(.system(size: 10))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3.5)
+                    .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 5))
+                }
+                .menuStyle(.borderlessButton)
+
+                Menu {
+                    Button("None (Single Layer)") {
+                        controller.updateSetlistEntryVisual(
+                            id: entry.id,
+                            basePresetName: entry.basePresetName,
+                            overlayPresetName: nil
+                        )
+                    }
+                    Divider()
+                    ForEach(controller.overlayOptions) { item in
+                        Button(item.name) {
+                            controller.updateSetlistEntryVisual(
+                                id: entry.id,
+                                basePresetName: entry.basePresetName,
+                                overlayPresetName: item.name
+                            )
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "square.stack.3d.up")
+                            .font(.system(size: 9))
+                            .foregroundStyle(entry.overlayPresetName != nil ? .cyan : .secondary)
+                        Text(entry.overlayPresetName ?? "No Overlay")
+                            .font(.system(size: 10))
+                            .foregroundStyle(entry.overlayPresetName != nil ? .cyan : .secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .frame(width: 104, alignment: .leading)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3.5)
+                    .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 5))
+                }
+                .menuStyle(.borderlessButton)
+            }
+        }
+        .padding(7)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(isActive ? Color.purple.opacity(0.24) : Color.white.opacity(0.05))
         )
-        .shadow(color: .black.opacity(0.55), radius: 18, y: 6)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(isActive ? Color.purple.opacity(0.6) : Color.white.opacity(0.08), lineWidth: 1)
+        )
+    }
+
+    private func handleAudioFileDrop(providers: [NSItemProvider]) -> Bool {
+        var accepted = false
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            accepted = true
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let url: URL?
+                if let data = item as? Data {
+                    url = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let directURL = item as? URL {
+                    url = directURL
+                } else {
+                    url = nil
+                }
+                guard let url else { return }
+                Task { @MainActor in
+                    controller.addLocalAudioFiles(urls: [url])
+                }
+            }
+        }
+        return accepted
+    }
+
+    private func formatDuration(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let mins = total / 60
+        let secs = total % 60
+        return String(format: "%d:%02d", mins, secs)
     }
 
     // MARK: - Dual-Screen Setup (Shown Only When 2+ Displays Connected)
@@ -327,231 +1104,6 @@ public struct VisualizerHUDView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                 externalDisplaySelector
-            }
-        }
-    }
-
-    // MARK: - Now Playing & Song Queue
-
-    private var nowPlayingAndQueueSection: some View {
-        let track = nowPlaying.currentTrack
-        let matchedRule = controller.currentTrackMatchingRule
-
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text("NOW PLAYING & SONG QUEUE")
-                    .font(.system(size: 10, weight: .bold))
-                    .tracking(0.8)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if let track {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(track.isPlaying ? Color.green : Color.orange)
-                            .frame(width: 6, height: 6)
-                        Text(track.source)
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            HStack(spacing: 6) {
-                if let track {
-                    Text("♪ \(track.displayTitle)")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 4)
-                    if !track.isPlaying {
-                        Text("Paused")
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(.orange)
-                    } else if matchedRule != nil {
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.cyan)
-                            .help("Matched rule: \(matchedRule?.matchQuery ?? "")")
-                    }
-                } else {
-                    Text("Play music in Apple Music or Spotify")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 7))
-
-            HStack(spacing: 6) {
-                Button {
-                    controller.pinCurrentVisualToCurrentSong()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "pin.fill")
-                        Text(matchedRule != nil ? "Update Song Pin" : "Pin Visual to Song")
-                            .lineLimit(1)
-                    }
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(track != nil ? Color.purple.opacity(0.55) : Color.white.opacity(0.08))
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(track == nil || library.currentPreset == nil)
-                .help("Always load the current base + overlay visual when this song plays")
-
-                Button {
-                    controller.queueCurrentVisual()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "text.badge.plus")
-                        Text("Queue Current")
-                            .lineLimit(1)
-                    }
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(Color.white.opacity(0.11))
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(library.currentPreset == nil)
-                .help("Add the current base + overlay visual to the Up Next queue")
-            }
-
-            HStack(spacing: 10) {
-                Toggle("Switch on Track Change", isOn: $controller.advanceQueueOnTrackChange)
-                    .toggleStyle(.checkbox)
-                    .controlSize(.small)
-                    .help("Pop the next visual from Up Next whenever a new song starts")
-                Toggle("Every Song", isOn: $controller.switchOnEveryTrack)
-                    .toggleStyle(.checkbox)
-                    .controlSize(.small)
-                    .help("Advance to the next preset on every new song when Up Next is empty")
-                Spacer(minLength: 0)
-            }
-            .font(.system(size: 10.5))
-
-            if !controller.queuedVisuals.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("Up Next (\(controller.queuedVisuals.count))")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Clear") {
-                            controller.clearQueuedVisuals()
-                        }
-                        .font(.system(size: 9.5))
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                    }
-
-                    let queueList = VStack(alignment: .leading, spacing: 3) {
-                        ForEach(Array(controller.queuedVisuals.enumerated()), id: \.element.id) { idx, item in
-                            HStack(spacing: 5) {
-                                Text("\(idx + 1).")
-                                    .font(.system(size: 9.5, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                Text(item.basePresetName)
-                                    .font(.system(size: 10.5))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                if let overlay = item.overlayPresetName {
-                                    Text("+ \(overlay)")
-                                        .font(.system(size: 9.5))
-                                        .foregroundStyle(.cyan)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 4)
-                                Button {
-                                    controller.removeQueuedVisual(id: item.id)
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
-                        }
-                    }
-
-                    if controller.queuedVisuals.count > 3 {
-                        ScrollView { queueList }
-                            .frame(height: 82)
-                    } else {
-                        queueList
-                    }
-                }
-            } else {
-                Text("Up Next empty — tap + on any preset below to queue for next song")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.secondary)
-            }
-
-            if !controller.songRules.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Pinned Songs (\(controller.songRules.count))")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.secondary)
-
-                    let rulesList = VStack(alignment: .leading, spacing: 3) {
-                        ForEach(controller.songRules) { rule in
-                            HStack(spacing: 5) {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(rule.matchQuery)
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                    HStack(spacing: 4) {
-                                        Text("→ \(rule.basePresetName)")
-                                            .font(.system(size: 9.5))
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                        if let overlay = rule.overlayPresetName {
-                                            Text("+ \(overlay)")
-                                                .font(.system(size: 9.5))
-                                                .foregroundStyle(.cyan)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                }
-                                Spacer(minLength: 4)
-                                Button {
-                                    controller.removeSongRule(id: rule.id)
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                                .help("Delete saved song rule")
-                            }
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(Color.purple.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
-                        }
-                    }
-
-                    if controller.songRules.count > 3 {
-                        ScrollView { rulesList }
-                            .frame(height: 108)
-                    } else {
-                        rulesList
-                    }
-                }
             }
         }
     }
@@ -702,7 +1254,7 @@ public struct VisualizerHUDView: View {
                 Spacer()
                 Text(controller.audioStatus)
                     .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(setlistPlayer.isPlaying ? .green : .secondary)
                     .lineLimit(1)
             }
 
@@ -710,7 +1262,7 @@ public struct VisualizerHUDView: View {
                 sourcePill(
                     title: "Mac System Audio",
                     systemImage: "speaker.wave.2.fill",
-                    selected: controller.audioSource == .systemAudio
+                    selected: !setlistPlayer.isPlaying && controller.audioSource == .systemAudio
                 ) {
                     controller.audioSource = .systemAudio
                 }
@@ -718,7 +1270,7 @@ public struct VisualizerHUDView: View {
                 sourcePill(
                     title: "Mic / Line-In",
                     systemImage: "mic.fill",
-                    selected: controller.audioSource != .systemAudio
+                    selected: !setlistPlayer.isPlaying && controller.audioSource != .systemAudio
                 ) {
                     controller.switchToDefaultMic()
                 }
@@ -748,7 +1300,7 @@ public struct VisualizerHUDView: View {
                 }
             }
 
-            if controller.audioSource == .systemAudio && !controller.hasAudioSignal && controller.secondsSinceAudioSignal > 3.5 {
+            if !setlistPlayer.isPlaying && controller.audioSource == .systemAudio && !controller.hasAudioSignal && controller.secondsSinceAudioSignal > 3.5 {
                 HStack(spacing: 6) {
                     Image(systemName: "waveform.badge.exclamationmark")
                         .foregroundStyle(.orange)
@@ -808,7 +1360,6 @@ public struct VisualizerHUDView: View {
                 .foregroundStyle(.secondary)
             }
 
-            // Quick mood presets
             HStack(spacing: 5) {
                 moodChip("Balanced", mood: .balanced)
                 moodChip("Bass", mood: .bassHeavy)
@@ -978,7 +1529,7 @@ public struct VisualizerHUDView: View {
                                     .foregroundStyle(.secondary.opacity(0.75))
                             }
                             .buttonStyle(.plain)
-                            .help("Add to Up Next queue (activates on next song)")
+                            .help("Add to Next Visuals queue (activates on next song)")
                             Button {
                                 library.toggleFavorite(preset)
                             } label: {
@@ -1028,6 +1579,17 @@ public struct VisualizerHUDView: View {
             Image(systemName: systemName)
                 .font(.system(size: 12, weight: .semibold))
                 .frame(width: 24, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    private func compactIconButton(_ systemName: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 10.5, weight: .semibold))
+                .frame(width: 20, height: 20)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

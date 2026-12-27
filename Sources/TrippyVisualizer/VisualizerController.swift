@@ -2,6 +2,27 @@ import AppKit
 import AudioDSP
 import CoreAudio
 import Foundation
+import UniformTypeIdentifiers
+
+public enum InspectorTab: String, CaseIterable, Sendable {
+    case visuals = "Visuals"
+    case songs = "Songs"
+    case sound = "Sound"
+}
+
+public enum SongsPanelMode: String, CaseIterable, Sendable {
+    case autoFollow = "Auto-Follow"
+    case setlist = "Setlist Player"
+}
+
+public struct TopBarMediaInfo: Equatable, Sendable {
+    public let title: String
+    public let subtitle: String
+    public let isPlaying: Bool
+    public let isLocalSetlist: Bool
+    public let canPin: Bool
+    public let isPinned: Bool
+}
 
 public struct RenderSettings: Equatable, Sendable {
     public var tuning: AudioTuningParameters
@@ -27,6 +48,7 @@ public final class VisualizerController: ObservableObject {
     @Published public var audioSource: AudioSourceKind = .systemAudio {
         didSet {
             guard audioSource != oldValue else { return }
+            stopLocalSetlistPlayback(resumeCapture: false)
             restartAudioCapture()
         }
     }
@@ -92,25 +114,27 @@ public final class VisualizerController: ObservableObject {
         }
     }
 
-    // Now Playing & Song Queue
-    @Published public var advanceQueueOnTrackChange: Bool {
+    // Now Playing, Song Queue & Setlist Player
+    @Published public var autoSwitchMode: SongAutoSwitchMode {
         didSet {
-            songQueueEngine.advanceQueueOnTrackChange = advanceQueueOnTrackChange
-            savePreferences()
-        }
-    }
-    @Published public var switchOnEveryTrack: Bool {
-        didSet {
-            songQueueEngine.switchOnEveryTrack = switchOnEveryTrack
+            songQueueEngine.advanceQueueOnTrackChange = autoSwitchMode.advanceQueueOnTrackChange
+            songQueueEngine.switchOnEveryTrack = autoSwitchMode.switchOnEveryTrack
             savePreferences()
         }
     }
     @Published public private(set) var songRules: [SongVisualRule] = []
     @Published public private(set) var queuedVisuals: [QueuedVisualItem] = []
+    @Published public private(set) var setlistEntries: [SetlistEntry] = []
+    @Published public private(set) var activeSetlistIndex: Int?
+    @Published public private(set) var appleMusicPlaylists: [String] = []
+    @Published public private(set) var isLoadingAppleMusicPlaylists: Bool = false
+    @Published public private(set) var setlistStatusMessage: String?
 
     // UI state
     @Published public var isHUDVisible: Bool = true
     @Published public var isControlsExpanded: Bool = true
+    @Published public var selectedInspectorTab: InspectorTab = .visuals
+    @Published public var songsPanelMode: SongsPanelMode = .autoFollow
     @Published public var searchQuery: String = ""
 
     // Dual-Screen Mode state (available only when 2+ displays are connected)
@@ -126,6 +150,7 @@ public final class VisualizerController: ObservableObject {
     public let presetLibrary: PresetLibrary
     public let captureManager: AudioCaptureManager
     public let nowPlayingMonitor = NowPlayingMonitor()
+    public let setlistPlayer: SetlistAudioPlayer
     public weak var rendererView: ProjectMOpenGLView? {
         didSet { syncRendererInitialState() }
     }
@@ -134,6 +159,8 @@ public final class VisualizerController: ObservableObject {
     public var onDisplayLayoutChanged: ((DisplayLayoutResolution) -> Void)?
 
     private var songQueueEngine: SongQueueEngine
+    private var setlistDeck: SetlistDeckEngine
+    private var isCapturePausedForLocalSetlist = false
     private var connectedDisplays: [DisplayDescriptor] = []
     private var preferredExternalDisplayID: CGDirectDisplayID?
     private var lastSignalDate = Date()
@@ -164,28 +191,46 @@ public final class VisualizerController: ObservableObject {
             self.preferredExternalDisplayID = CGDirectDisplayID(savedDisplay.uint32Value)
         }
 
-        let savedAdvanceQueue = defaults.object(forKey: "tv.advanceQueueOnTrackChange") as? Bool ?? true
-        let savedSwitchEveryTrack = defaults.object(forKey: "tv.switchOnEveryTrack") as? Bool ?? false
+        let savedAutoSwitch: SongAutoSwitchMode
+        if let rawMode = defaults.string(forKey: "tv.autoSwitchMode"),
+           let parsed = SongAutoSwitchMode(rawValue: rawMode) {
+            savedAutoSwitch = parsed
+        } else {
+            let savedAdvanceQueue = defaults.object(forKey: "tv.advanceQueueOnTrackChange") as? Bool ?? true
+            let savedSwitchEveryTrack = defaults.object(forKey: "tv.switchOnEveryTrack") as? Bool ?? false
+            savedAutoSwitch = SongAutoSwitchMode.from(
+                advanceQueue: savedAdvanceQueue,
+                everySong: savedSwitchEveryTrack
+            )
+        }
         let savedSongRules = SongQueueEngine.loadRules(from: defaults)
-        self.advanceQueueOnTrackChange = savedAdvanceQueue
-        self.switchOnEveryTrack = savedSwitchEveryTrack
+        let savedSetlist = SetlistDeckEngine.loadEntries(from: defaults)
+        self.autoSwitchMode = savedAutoSwitch
         self.songRules = savedSongRules
         self.songQueueEngine = SongQueueEngine(
             rules: savedSongRules,
-            advanceQueueOnTrackChange: savedAdvanceQueue,
-            switchOnEveryTrack: savedSwitchEveryTrack
+            advanceQueueOnTrackChange: savedAutoSwitch.advanceQueueOnTrackChange,
+            switchOnEveryTrack: savedAutoSwitch.switchOnEveryTrack
         )
+        self.setlistEntries = savedSetlist
+        self.setlistDeck = SetlistDeckEngine(entries: savedSetlist)
 
         self.presetLibrary = PresetLibrary()
-        self.captureManager = AudioCaptureManager()
+        let capture = AudioCaptureManager()
+        self.captureManager = capture
+        self.setlistPlayer = SetlistAudioPlayer(ringBuffer: capture.ringBuffer)
 
         self.captureManager.onStatusChange = { [weak self] status in
             Task { @MainActor [weak self] in
-                self?.audioStatus = status
+                guard let self, !self.isCapturePausedForLocalSetlist else { return }
+                self.audioStatus = status
             }
         }
         self.nowPlayingMonitor.onTrackUpdate = { [weak self] track in
             self?.handleNowPlayingUpdate(track)
+        }
+        self.setlistPlayer.onTrackFinished = { [weak self] in
+            self?.handleLocalSetlistTrackFinished()
         }
         refreshInputDevices()
     }
@@ -198,6 +243,8 @@ public final class VisualizerController: ObservableObject {
 
     public func stop() {
         nowPlayingMonitor.stop()
+        setlistPlayer.stop()
+        isCapturePausedForLocalSetlist = false
         captureManager.stop()
     }
 
@@ -439,6 +486,251 @@ public final class VisualizerController: ObservableObject {
         queuedVisuals = songQueueEngine.queue
     }
 
+    // MARK: - Unified Media Transport & Setlist Player
+
+    public var activeSetlistEntry: SetlistEntry? {
+        setlistDeck.activeEntry
+    }
+
+    public var isLocalSetlistPlaybackSelected: Bool {
+        if setlistPlayer.isPlaying { return true }
+        return songsPanelMode == .setlist
+            && activeSetlistEntry?.source == .localFile
+            && setlistPlayer.activeFilePath != nil
+    }
+
+    public var topBarMediaInfo: TopBarMediaInfo? {
+        if isLocalSetlistPlaybackSelected, let entry = activeSetlistEntry {
+            return TopBarMediaInfo(
+                title: entry.title,
+                subtitle: entry.artist.isEmpty ? "Setlist" : entry.artist,
+                isPlaying: setlistPlayer.isPlaying,
+                isLocalSetlist: true,
+                canPin: false,
+                isPinned: false
+            )
+        }
+        if let track = nowPlayingMonitor.currentTrack {
+            return TopBarMediaInfo(
+                title: track.title,
+                subtitle: track.artist.isEmpty ? track.source : track.artist,
+                isPlaying: track.isPlaying,
+                isLocalSetlist: false,
+                canPin: presetLibrary.currentPreset != nil,
+                isPinned: currentTrackMatchingRule != nil
+            )
+        }
+        return nil
+    }
+
+    public func toggleMediaPlayPause() {
+        if isLocalSetlistPlaybackSelected {
+            toggleSetlistPlayPause()
+        } else if songsPanelMode == .setlist && activeSetlistEntry != nil {
+            toggleSetlistPlayPause()
+        } else {
+            nowPlayingMonitor.sendTransportCommand(.playPause)
+        }
+    }
+
+    public func nextMediaTrack() {
+        if isLocalSetlistPlaybackSelected || (songsPanelMode == .setlist && !setlistEntries.isEmpty) {
+            nextSetlistTrack()
+        } else {
+            nowPlayingMonitor.sendTransportCommand(.nextTrack)
+        }
+    }
+
+    public func previousMediaTrack() {
+        if isLocalSetlistPlaybackSelected || (songsPanelMode == .setlist && !setlistEntries.isEmpty) {
+            previousSetlistTrack()
+        } else {
+            nowPlayingMonitor.sendTransportCommand(.previousTrack)
+        }
+    }
+
+    public func playSetlistEntry(index: Int) {
+        guard let entry = setlistDeck.select(index: index) else { return }
+        activeSetlistIndex = setlistDeck.activeIndex
+        setlistStatusMessage = nil
+        applyNamedVisual(basePresetName: entry.basePresetName, overlayPresetName: entry.overlayPresetName)
+
+        switch entry.source {
+        case .localFile:
+            guard let path = entry.filePath else {
+                setlistStatusMessage = "Missing file path for \(entry.title)"
+                return
+            }
+            pauseCaptureForLocalSetlist()
+            if !setlistPlayer.play(filePath: path) {
+                setlistStatusMessage = setlistPlayer.lastError ?? "Could not play \(entry.title)"
+                resumeCaptureAfterLocalSetlist()
+            }
+        case .appleMusic:
+            stopLocalSetlistPlayback(resumeCapture: true)
+            guard let pid = entry.appleMusicPersistentID else {
+                setlistStatusMessage = "Missing Apple Music track ID for \(entry.title)"
+                return
+            }
+            nowPlayingMonitor.playAppleMusicTrack(persistentID: pid)
+        }
+    }
+
+    public func playSetlistEntry(id: UUID) {
+        guard let idx = setlistEntries.firstIndex(where: { $0.id == id }) else { return }
+        playSetlistEntry(index: idx)
+    }
+
+    public func toggleSetlistPlayPause() {
+        if setlistPlayer.isPlaying {
+            setlistPlayer.pause()
+            resumeCaptureAfterLocalSetlist()
+            return
+        }
+        if let entry = activeSetlistEntry {
+            switch entry.source {
+            case .localFile:
+                if let path = entry.filePath, setlistPlayer.activeFilePath == path {
+                    pauseCaptureForLocalSetlist()
+                    setlistPlayer.resume()
+                } else if let idx = activeSetlistIndex {
+                    playSetlistEntry(index: idx)
+                }
+            case .appleMusic:
+                nowPlayingMonitor.sendTransportCommand(.playPause)
+            }
+        } else if !setlistEntries.isEmpty {
+            playSetlistEntry(index: 0)
+        }
+    }
+
+    public func nextSetlistTrack() {
+        guard let entry = setlistDeck.next(), let idx = setlistDeck.activeIndex else { return }
+        _ = entry
+        playSetlistEntry(index: idx)
+    }
+
+    public func previousSetlistTrack() {
+        guard let entry = setlistDeck.previous(), let idx = setlistDeck.activeIndex else { return }
+        _ = entry
+        playSetlistEntry(index: idx)
+    }
+
+    public func seekSetlist(to seconds: Double) {
+        guard isLocalSetlistPlaybackSelected else { return }
+        setlistPlayer.seek(to: seconds)
+    }
+
+    public func addLocalAudioFiles() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.audio]
+        panel.message = "Choose local audio files (MP3, M4A, WAV, FLAC, AIFF) to add to your Setlist"
+        panel.prompt = "Add to Setlist"
+        if panel.runModal() == .OK {
+            addLocalAudioFiles(urls: panel.urls)
+        }
+    }
+
+    @discardableResult
+    public func addLocalAudioFiles(urls: [URL]) -> Int {
+        let supportedExts: Set<String> = ["mp3", "m4a", "aac", "wav", "flac", "aiff", "aif", "caf"]
+        let defaultBase = presetLibrary.currentPreset?.name ?? presetLibrary.presets.first?.name ?? "Flying Between Mountains"
+        let defaultOverlay = activeOverlayPreset?.name
+
+        var newEntries: [SetlistEntry] = []
+        for url in urls where url.isFileURL {
+            guard supportedExts.contains(url.pathExtension.lowercased()),
+                  FileManager.default.fileExists(atPath: url.path) else { continue }
+            let meta = SetlistAudioPlayer.readMetadata(for: url)
+            newEntries.append(SetlistEntry(
+                title: meta.title,
+                artist: meta.artist,
+                durationSeconds: meta.duration,
+                source: .localFile,
+                filePath: url.path,
+                basePresetName: defaultBase,
+                overlayPresetName: defaultOverlay
+            ))
+        }
+
+        guard !newEntries.isEmpty else { return 0 }
+        setlistDeck.append(newEntries)
+        syncSetlistEntries()
+        songsPanelMode = .setlist
+        setlistStatusMessage = "Added \(newEntries.count) audio \(newEntries.count == 1 ? "file" : "files")"
+        return newEntries.count
+    }
+
+    public func refreshAppleMusicPlaylists() {
+        guard !isLoadingAppleMusicPlaylists else { return }
+        isLoadingAppleMusicPlaylists = true
+        setlistStatusMessage = nil
+        Task { [weak self] in
+            guard let self else { return }
+            let names = await self.nowPlayingMonitor.fetchAppleMusicPlaylists()
+            self.appleMusicPlaylists = names
+            self.isLoadingAppleMusicPlaylists = false
+            if names.isEmpty {
+                self.setlistStatusMessage = "No Apple Music playlists found (allow Automation if prompted)"
+            }
+        }
+    }
+
+    public func importAppleMusicPlaylist(_ playlistName: String) {
+        let defaultBase = presetLibrary.currentPreset?.name ?? presetLibrary.presets.first?.name ?? "Flying Between Mountains"
+        let defaultOverlay = activeOverlayPreset?.name
+        setlistStatusMessage = "Importing \"\(playlistName)\"..."
+        Task { [weak self] in
+            guard let self else { return }
+            let imported = await self.nowPlayingMonitor.fetchAppleMusicTracks(
+                playlistName: playlistName,
+                limit: 50,
+                defaultBasePreset: defaultBase,
+                defaultOverlayPreset: defaultOverlay
+            )
+            if imported.isEmpty {
+                self.setlistStatusMessage = "No tracks imported from \"\(playlistName)\""
+                return
+            }
+            self.setlistDeck.append(imported)
+            self.syncSetlistEntries()
+            self.songsPanelMode = .setlist
+            self.setlistStatusMessage = "Imported \(imported.count) tracks from \"\(playlistName)\""
+        }
+    }
+
+    public func moveSetlistEntry(id: UUID, by offset: Int) {
+        setlistDeck.move(id: id, by: offset)
+        syncSetlistEntries()
+    }
+
+    public func removeSetlistEntry(id: UUID) {
+        let wasActiveLocal = activeSetlistEntry?.id == id && activeSetlistEntry?.source == .localFile
+        setlistDeck.remove(id: id)
+        syncSetlistEntries()
+        if wasActiveLocal {
+            stopLocalSetlistPlayback(resumeCapture: true)
+        }
+    }
+
+    public func updateSetlistEntryVisual(id: UUID, basePresetName: String, overlayPresetName: String?) {
+        setlistDeck.updateVisual(id: id, basePresetName: basePresetName, overlayPresetName: overlayPresetName)
+        syncSetlistEntries()
+        if activeSetlistEntry?.id == id {
+            applyNamedVisual(basePresetName: basePresetName, overlayPresetName: overlayPresetName)
+        }
+    }
+
+    public func clearSetlist() {
+        stopLocalSetlistPlayback(resumeCapture: true)
+        setlistDeck.clear()
+        syncSetlistEntries()
+        setlistStatusMessage = nil
+    }
+
     // MARK: - Callbacks from Renderer
 
     public func handlePresetSwitchRequested(isHardCut: Bool) {
@@ -476,6 +768,20 @@ public final class VisualizerController: ObservableObject {
     // MARK: - Private
 
     private func handleNowPlayingUpdate(_ track: NowPlayingTrack?) {
+        // Don't let background external players hijack visuals while local Setlist playback is active
+        if setlistPlayer.isPlaying { return }
+
+        if songsPanelMode == .setlist, let track, track.isPlaying,
+           let matchedIdx = setlistDeck.matchingAppleMusicIndex(for: track) {
+            if matchedIdx != setlistDeck.activeIndex {
+                if let entry = setlistDeck.select(index: matchedIdx) {
+                    activeSetlistIndex = setlistDeck.activeIndex
+                    applyNamedVisual(basePresetName: entry.basePresetName, overlayPresetName: entry.overlayPresetName)
+                }
+            }
+            return
+        }
+
         let action = songQueueEngine.handleTrackUpdate(track)
         queuedVisuals = songQueueEngine.queue
 
@@ -487,6 +793,49 @@ public final class VisualizerController: ObservableObject {
         case .advancePreset:
             nextPreset(hardCut: false)
         }
+    }
+
+    private func handleLocalSetlistTrackFinished() {
+        guard let currentIdx = setlistDeck.activeIndex else {
+            resumeCaptureAfterLocalSetlist()
+            return
+        }
+        let nextIdx = currentIdx + 1
+        if setlistDeck.entries.indices.contains(nextIdx) {
+            playSetlistEntry(index: nextIdx)
+        } else {
+            resumeCaptureAfterLocalSetlist()
+        }
+    }
+
+    private func pauseCaptureForLocalSetlist() {
+        if !isCapturePausedForLocalSetlist {
+            captureManager.stop()
+            captureManager.ringBuffer.clear()
+            isCapturePausedForLocalSetlist = true
+        }
+        audioStatus = "Setlist Player"
+    }
+
+    private func resumeCaptureAfterLocalSetlist() {
+        guard isCapturePausedForLocalSetlist else { return }
+        isCapturePausedForLocalSetlist = false
+        restartAudioCapture()
+    }
+
+    private func stopLocalSetlistPlayback(resumeCapture: Bool) {
+        setlistPlayer.stop()
+        if resumeCapture {
+            resumeCaptureAfterLocalSetlist()
+        } else {
+            isCapturePausedForLocalSetlist = false
+        }
+    }
+
+    private func syncSetlistEntries() {
+        setlistEntries = setlistDeck.entries
+        activeSetlistIndex = setlistDeck.activeIndex
+        SetlistDeckEngine.saveEntries(setlistEntries)
     }
 
     private func applyNamedVisual(basePresetName: String, overlayPresetName: String?) {
@@ -584,7 +933,8 @@ public final class VisualizerController: ObservableObject {
         }
         defaults.set(overlayBlendMode.rawValue, forKey: "tv.overlayBlendMode")
         defaults.set(overlayOpacity, forKey: "tv.overlayOpacity")
-        defaults.set(advanceQueueOnTrackChange, forKey: "tv.advanceQueueOnTrackChange")
-        defaults.set(switchOnEveryTrack, forKey: "tv.switchOnEveryTrack")
+        defaults.set(autoSwitchMode.rawValue, forKey: "tv.autoSwitchMode")
+        defaults.set(autoSwitchMode.advanceQueueOnTrackChange, forKey: "tv.advanceQueueOnTrackChange")
+        defaults.set(autoSwitchMode.switchOnEveryTrack, forKey: "tv.switchOnEveryTrack")
     }
 }

@@ -218,4 +218,73 @@ final class SongQueueEngineTests: XCTestCase {
         )
         XCTAssertNil(NowPlayingTrack.fromProbeOutput("stopped\u{1E}Kiara\u{1E}Bonobo\u{1E}", source: "Spotify"))
     }
+
+    func testSongAutoSwitchModeMapping() {
+        XCTAssertEqual(SongAutoSwitchMode.from(advanceQueue: false, everySong: false), .pinsOnly)
+        XCTAssertEqual(SongAutoSwitchMode.from(advanceQueue: true, everySong: false), .popVisualQueue)
+        XCTAssertEqual(SongAutoSwitchMode.from(advanceQueue: true, everySong: true), .everySong)
+        XCTAssertEqual(SongAutoSwitchMode.from(advanceQueue: false, everySong: true), .everySong)
+
+        XCTAssertFalse(SongAutoSwitchMode.pinsOnly.advanceQueueOnTrackChange)
+        XCTAssertFalse(SongAutoSwitchMode.pinsOnly.switchOnEveryTrack)
+        XCTAssertTrue(SongAutoSwitchMode.popVisualQueue.advanceQueueOnTrackChange)
+        XCTAssertFalse(SongAutoSwitchMode.popVisualQueue.switchOnEveryTrack)
+        XCTAssertTrue(SongAutoSwitchMode.everySong.advanceQueueOnTrackChange)
+        XCTAssertTrue(SongAutoSwitchMode.everySong.switchOnEveryTrack)
+    }
+
+    func testSetlistDeckNavigationReorderRemoveAndPersistence() throws {
+        let a = SetlistEntry(title: "Midnight City", artist: "M83", durationSeconds: 243, source: .localFile, filePath: "/tmp/a.mp3", basePresetName: "Flying Between Mountains", overlayPresetName: "Star Swarm")
+        let b = SetlistEntry(title: "Resonance", artist: "HOME", durationSeconds: 212, source: .appleMusic, appleMusicPersistentID: "PID-B", basePresetName: "Milky Way")
+        let c = SetlistEntry(title: "Sunset", artist: "The Midnight", durationSeconds: 276, source: .appleMusic, appleMusicPersistentID: "PID-C", basePresetName: "Black Hole")
+
+        var deck = SetlistDeckEngine()
+        deck.append([a, b, c])
+
+        // Next/previous navigation wraps cleanly
+        XCTAssertEqual(deck.next()?.id, a.id)
+        XCTAssertEqual(deck.activeIndex, 0)
+        XCTAssertEqual(deck.next()?.id, b.id)
+        XCTAssertEqual(deck.activeIndex, 1)
+        XCTAssertEqual(deck.previous()?.id, a.id)
+        XCTAssertEqual(deck.previous()?.id, c.id)
+        XCTAssertEqual(deck.activeIndex, 2)
+
+        // Reordering keeps activeIndex attached to the currently playing track
+        deck.move(id: c.id, by: -1)
+        XCTAssertEqual(deck.entries.map(\.id), [a.id, c.id, b.id])
+        XCTAssertEqual(deck.activeIndex, 1)
+        XCTAssertEqual(deck.activeEntry?.id, c.id)
+
+        // Moving an item above active track shifts activeIndex properly
+        deck.move(id: a.id, by: 1)
+        XCTAssertEqual(deck.entries.map(\.id), [c.id, a.id, b.id])
+        XCTAssertEqual(deck.activeIndex, 0)
+        XCTAssertEqual(deck.activeEntry?.id, c.id)
+
+        // Updating visual pairing mutates only target entry
+        deck.updateVisual(id: b.id, basePresetName: "Synth Runner", overlayPresetName: "Chomp Circuit")
+        XCTAssertEqual(deck.entries[2].basePresetName, "Synth Runner")
+        XCTAssertEqual(deck.entries[2].overlayPresetName, "Chomp Circuit")
+
+        // Apple Music matching prefers next entry after activeIndex
+        let bTrack = NowPlayingTrack(title: "Resonance", artist: "HOME", source: "Apple Music", isPlaying: true)
+        XCTAssertEqual(deck.matchingAppleMusicIndex(for: bTrack), 2)
+
+        // Removing an entry before active shifts activeIndex; removing active clears activeIndex
+        _ = deck.select(index: 2)
+        deck.remove(id: a.id)
+        XCTAssertEqual(deck.activeIndex, 1)
+        XCTAssertEqual(deck.activeEntry?.id, b.id)
+        deck.remove(id: b.id)
+        XCTAssertNil(deck.activeIndex)
+
+        // Persistence round-trip
+        let suiteName = "SetlistDeckEngineTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        SetlistDeckEngine.saveEntries(deck.entries, to: defaults)
+        XCTAssertEqual(SetlistDeckEngine.loadEntries(from: defaults), deck.entries)
+    }
 }
