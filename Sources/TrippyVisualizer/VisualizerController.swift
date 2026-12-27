@@ -322,17 +322,19 @@ public final class VisualizerController: ObservableObject {
         var result = presetLibrary.presets.filter { $0.kind == .customShader }
         var seenNames = Set(result.map { $0.name })
 
-        // Keep bundled Custom/*.glsl scenes available for Layer 2 even when browsing an external .milk-only folder
+        // Keep bundled Custom/*.glsl (and optional local-only Local/*.glsl) available for Layer 2
         if let bundledDir = PresetLibrary.locateBundledPresetsDirectory() {
-            let customDir = bundledDir.appendingPathComponent("Custom")
-            if let urls = try? FileManager.default.contentsOfDirectory(at: customDir, includingPropertiesForKeys: nil) {
-                let bundled = urls
-                    .filter { $0.pathExtension.lowercased() == "glsl" }
-                    .map { PresetItem(url: $0) }
-                    .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-                for item in bundled where !seenNames.contains(item.name) {
-                    result.append(item)
-                    seenNames.insert(item.name)
+            for subdir in ["Custom", "Local"] {
+                let dir = bundledDir.appendingPathComponent(subdir)
+                if let urls = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                    let bundled = urls
+                        .filter { $0.pathExtension.lowercased() == "glsl" }
+                        .map { PresetItem(url: $0) }
+                        .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+                    for item in bundled where !seenNames.contains(item.name) {
+                        result.append(item)
+                        seenNames.insert(item.name)
+                    }
                 }
             }
         }
