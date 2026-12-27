@@ -583,7 +583,12 @@ public final class VisualizerController: ObservableObject {
                 setlistStatusMessage = "Missing Apple Music track ID for \(entry.title)"
                 return
             }
-            nowPlayingMonitor.playAppleMusicTrack(persistentID: pid)
+            nowPlayingMonitor.playAppleMusicTrack(
+                persistentID: pid,
+                playlistName: entry.appleMusicPlaylistName
+            ) { [weak self] errorMessage in
+                self?.setlistStatusMessage = errorMessage
+            }
         }
     }
 
@@ -688,7 +693,8 @@ public final class VisualizerController: ObservableObject {
             self.appleMusicPlaylists = names
             self.isLoadingAppleMusicPlaylists = false
             if names.isEmpty {
-                self.setlistStatusMessage = "No Apple Music playlists found (allow Automation if prompted)"
+                self.setlistStatusMessage = self.nowPlayingMonitor.lastAutomationError
+                    ?? "No Apple Music playlists found (allow Automation if prompted)"
             }
         }
     }

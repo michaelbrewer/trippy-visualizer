@@ -499,6 +499,13 @@ public struct VisualizerHUDView: View {
             .padding(9)
             .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 10))
 
+            if let err = nowPlaying.lastAutomationError {
+                Text(err)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             // Single clean On New Song policy picker
             HStack(spacing: 8) {
                 Text("On New Song")

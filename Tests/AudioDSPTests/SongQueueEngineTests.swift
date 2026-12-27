@@ -327,11 +327,13 @@ final class SongQueueEngineTests: XCTestCase {
         """
         let entries = SetlistEntry.parseAppleMusicTracksOutput(
             rawOutput,
+            playlistName: "Liquid DNB",
             defaultBasePreset: "Flying Between Mountains",
             defaultOverlayPreset: "Star Swarm"
         )
         XCTAssertEqual(entries.count, 2)
         XCTAssertEqual(entries[0].appleMusicPersistentID, "PID1")
+        XCTAssertEqual(entries[0].appleMusicPlaylistName, "Liquid DNB")
         XCTAssertEqual(entries[0].title, "Midnight City")
         XCTAssertEqual(entries[0].artist, "M83")
         XCTAssertEqual(entries[0].durationSeconds, 243.5)

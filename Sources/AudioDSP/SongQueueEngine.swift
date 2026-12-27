@@ -400,6 +400,7 @@ public struct SetlistEntry: Identifiable, Codable, Equatable, Hashable, Sendable
     public var source: SetlistTrackSource
     public var filePath: String?
     public var appleMusicPersistentID: String?
+    public var appleMusicPlaylistName: String?
     public var basePresetName: String
     public var overlayPresetName: String?
 
@@ -411,6 +412,7 @@ public struct SetlistEntry: Identifiable, Codable, Equatable, Hashable, Sendable
         source: SetlistTrackSource,
         filePath: String? = nil,
         appleMusicPersistentID: String? = nil,
+        appleMusicPlaylistName: String? = nil,
         basePresetName: String,
         overlayPresetName: String? = nil
     ) {
@@ -421,6 +423,7 @@ public struct SetlistEntry: Identifiable, Codable, Equatable, Hashable, Sendable
         self.source = source
         self.filePath = filePath
         self.appleMusicPersistentID = appleMusicPersistentID
+        self.appleMusicPlaylistName = appleMusicPlaylistName
         self.basePresetName = basePresetName
         self.overlayPresetName = overlayPresetName
     }
@@ -450,6 +453,7 @@ public struct SetlistEntry: Identifiable, Codable, Equatable, Hashable, Sendable
     /// Parses `\u{1E}`-delimited Apple Music playlist script lines (`persistentID␞title␞artist␞duration`).
     public static func parseAppleMusicTracksOutput(
         _ raw: String,
+        playlistName: String? = nil,
         defaultBasePreset: String,
         defaultOverlayPreset: String? = nil
     ) -> [SetlistEntry] {
@@ -471,6 +475,7 @@ public struct SetlistEntry: Identifiable, Codable, Equatable, Hashable, Sendable
                 durationSeconds: duration,
                 source: .appleMusic,
                 appleMusicPersistentID: pid,
+                appleMusicPlaylistName: playlistName,
                 basePresetName: defaultBasePreset,
                 overlayPresetName: defaultOverlayPreset
             ))
