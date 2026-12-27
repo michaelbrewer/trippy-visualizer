@@ -56,12 +56,18 @@ final class CustomShaderCompileTests: XCTestCase {
         let testFileURL = URL(fileURLWithPath: #filePath)
         let repoRoot = testFileURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let customDir = repoRoot.appendingPathComponent("Resources/Presets/Custom")
+        let localDir = repoRoot.appendingPathComponent("Resources/Presets/Local")
 
-        let files = try FileManager.default.contentsOfDirectory(at: customDir, includingPropertiesForKeys: nil)
+        let customFiles = try FileManager.default.contentsOfDirectory(at: customDir, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension.lowercased() == "glsl" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
 
-        XCTAssertGreaterThanOrEqual(files.count, 5, "Expected at least 5 custom .glsl visualizations in Resources/Presets/Custom")
+        XCTAssertGreaterThanOrEqual(customFiles.count, 5, "Expected at least 5 custom .glsl visualizations in Resources/Presets/Custom")
+
+        let localFiles = ((try? FileManager.default.contentsOfDirectory(at: localDir, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension.lowercased() == "glsl" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let files = customFiles + localFiles
 
         // Create headless OpenGL 4.1 Core CGL context (fall back to Apple software renderer on headless CI VMs)
         let acceleratedAttrs: [CGLPixelFormatAttribute] = [

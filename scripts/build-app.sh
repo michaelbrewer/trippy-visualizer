@@ -39,8 +39,11 @@ if [[ -d "$ROOT_DIR/Resources/Presets/Starter" ]]; then
   cp -R "$ROOT_DIR/Resources/Presets/Starter" "$APP_DIR/Contents/Resources/Presets/"
 fi
 
-# Include locally downloaded MilkDrop preset/texture packs in local builds when present
+# Include locally downloaded MilkDrop packs and personal Local shaders in local builds when present
 if [[ "$BUNDLE_MILKDROP_PACK" == "1" ]]; then
+  if [[ -d "$ROOT_DIR/Resources/Presets/Local" ]]; then
+    cp -R "$ROOT_DIR/Resources/Presets/Local" "$APP_DIR/Contents/Resources/Presets/"
+  fi
   if [[ -d "$ROOT_DIR/Resources/Presets/Milkdrop-Original" ]]; then
     cp -R "$ROOT_DIR/Resources/Presets/Milkdrop-Original" "$APP_DIR/Contents/Resources/Presets/"
   fi

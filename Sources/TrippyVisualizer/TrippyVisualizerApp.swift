@@ -1,5 +1,27 @@
 import AppKit
+import AudioDSP
 import SwiftUI
+
+extension NSScreen {
+    var displayID: CGDirectDisplayID? {
+        guard let number = deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+            return nil
+        }
+        return CGDirectDisplayID(number.uint32Value)
+    }
+}
+
+/// Visual canvas window that bypasses AppKit's menu-bar frame clamping while presenting borderless full-bleed
+/// visuals on an external display, while behaving like a normal titled window in single-screen mode.
+private final class VisualCanvasWindow: NSWindow {
+    var allowsBorderlessFullScreenFrame = false
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        allowsBorderlessFullScreenFrame ? frameRect : super.constrainFrameRect(frameRect, to: screen)
+    }
+}
 
 /// Transparent borderless child window that hosts the SwiftUI vibrancy HUD directly over the OpenGL canvas.
 /// Transparent regions automatically pass clicks through on macOS; interactive HUD controls remain clickable.
@@ -10,12 +32,22 @@ private final class HUDOverlayWindow: NSWindow {
 
 @MainActor
 @main
-final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private var mainWindow: NSWindow!
+final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+    private static let defaultControlsWindowSize = CGSize(width: 440, height: 760)
+
+    private var mainWindow: VisualCanvasWindow!
     private var hudWindow: HUDOverlayWindow!
+    private var hudHostingView: NSHostingView<VisualizerHUDView>!
+    private var controlsWindow: NSWindow?
     private var glView: ProjectMOpenGLView!
     private let controller = VisualizerController()
     private var keyMonitor: Any?
+    private var screenObserver: NSObjectProtocol?
+
+    private var isPresentingDualScreen = false
+    private var pendingDualScreenResolution: DisplayLayoutResolution?
+    private var preDualScreenWindowFrame: NSRect?
+    private var savedControlsWindowFrame: NSRect?
 
     static func main() {
         let app = NSApplication.shared
@@ -33,6 +65,7 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
         setupMenus()
         setupWindows()
         setupKeyboardShortcuts()
+        setupDisplayObserver()
 
         controller.start()
         NSApp.activate(ignoringOtherApps: true)
@@ -42,6 +75,10 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
         if let monitor = keyMonitor {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
+        }
+        if let observer = screenObserver {
+            NotificationCenter.default.removeObserver(observer)
+            screenObserver = nil
         }
         controller.stop()
         glView?.shutdown()
@@ -55,18 +92,15 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func setupWindows() {
         let initialRect = NSRect(x: 0, y: 0, width: 1280, height: 800)
-        mainWindow = NSWindow(
+        mainWindow = VisualCanvasWindow(
             contentRect: initialRect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        mainWindow.title = "Trippy Visualizer"
-        mainWindow.titleVisibility = .hidden
-        mainWindow.titlebarAppearsTransparent = true
+        applyStandardVisualWindowStyle(mainWindow)
         mainWindow.backgroundColor = .black
         mainWindow.appearance = NSAppearance(named: .darkAqua)
-        mainWindow.collectionBehavior = [.fullScreenPrimary]
         mainWindow.minSize = NSSize(width: 640, height: 420)
         mainWindow.delegate = self
         mainWindow.center()
@@ -94,16 +128,21 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
         hudWindow.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
 
         let hudView = VisualizerHUDView(controller: controller)
-        let hostingView = NSHostingView(rootView: hudView)
-        hostingView.frame = NSRect(origin: .zero, size: overlayFrame.size)
-        hostingView.autoresizingMask = [.width, .height]
-        hudWindow.contentView = hostingView
+        hudHostingView = NSHostingView(rootView: hudView)
+        // Prevent SwiftUI intrinsic size from imposing overlay topBar's min-width when reparented into controlsWindow
+        hudHostingView.sizingOptions = []
+        hudHostingView.frame = NSRect(origin: .zero, size: overlayFrame.size)
+        hudHostingView.autoresizingMask = [.width, .height]
+        hudWindow.contentView = hudHostingView
 
         controller.onHUDVisibilityChanged = { [weak self] visible in
             self?.setHUDVisible(visible)
         }
         controller.onToggleFullscreen = { [weak self] in
-            self?.mainWindow.toggleFullScreen(nil)
+            self?.toggleMainWindowFullscreen()
+        }
+        controller.onDisplayLayoutChanged = { [weak self] resolution in
+            self?.applyDisplayLayout(resolution)
         }
 
         mainWindow.makeKeyAndOrderFront(nil)
@@ -111,7 +150,25 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
         syncHUDFrame()
     }
 
+    private func applyStandardVisualWindowStyle(_ window: VisualCanvasWindow) {
+        window.allowsBorderlessFullScreenFrame = false
+        window.level = .normal
+        window.collectionBehavior = [.fullScreenPrimary]
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.title = "Trippy Visualizer"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.hasShadow = true
+        window.isMovable = true
+    }
+
+    private func toggleMainWindowFullscreen() {
+        guard !isPresentingDualScreen else { return }
+        mainWindow.toggleFullScreen(nil)
+    }
+
     private func setHUDVisible(_ visible: Bool) {
+        guard !isPresentingDualScreen else { return }
         if visible {
             syncHUDFrame()
             if hudWindow.parent == nil {
@@ -125,35 +182,232 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func syncHUDFrame() {
-        guard let mainWindow, let hudWindow else { return }
+        guard !isPresentingDualScreen, let mainWindow, let hudWindow else { return }
         let layoutRect = mainWindow.contentLayoutRect
         let screenRect = mainWindow.convertToScreen(layoutRect)
         hudWindow.setFrame(screenRect, display: true)
     }
 
+    // MARK: - Multi-Display & Dual-Screen Mode Management
+
+    private func setupDisplayObserver() {
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshDisplays()
+            }
+        }
+        refreshDisplays()
+    }
+
+    private func refreshDisplays() {
+        let descriptors: [DisplayDescriptor] = NSScreen.screens.enumerated().compactMap { index, screen in
+            guard let id = screen.displayID else { return nil }
+            return DisplayDescriptor(
+                id: id,
+                name: screen.localizedName,
+                isPrimary: index == 0
+            )
+        }
+        controller.updateConnectedDisplays(descriptors)
+    }
+
+    private func screen(for displayID: CGDirectDisplayID) -> NSScreen? {
+        NSScreen.screens.first { $0.displayID == displayID }
+    }
+
+    private func applyDisplayLayout(_ resolution: DisplayLayoutResolution) {
+        switch resolution.plan {
+        case .dualScreen(let visualDescriptor, let controlDescriptor):
+            guard let visualScreen = screen(for: visualDescriptor.id),
+                  let controlScreen = screen(for: controlDescriptor.id) else {
+                // Display vanished between resolution and presentation (e.g. during fullscreen exit); resync controller state.
+                pendingDualScreenResolution = nil
+                controller.setDualScreenMode(false)
+                refreshDisplays()
+                return
+            }
+
+            // Changing styleMask on a native Spaces-fullscreen window corrupts AppKit state; exit native fullscreen first.
+            if mainWindow.styleMask.contains(.fullScreen) {
+                pendingDualScreenResolution = resolution
+                mainWindow.removeChildWindow(hudWindow)
+                hudWindow.orderOut(nil)
+                mainWindow.toggleFullScreen(nil)
+                return
+            }
+            pendingDualScreenResolution = nil
+
+            enterOrUpdateDualScreenMode(visualScreen: visualScreen, controlScreen: controlScreen)
+
+        case .singleScreen(let visualDescriptor):
+            let wasPending = pendingDualScreenResolution != nil
+            pendingDualScreenResolution = nil
+            if isPresentingDualScreen {
+                let targetScreen = visualDescriptor.flatMap { screen(for: $0.id) } ?? NSScreen.screens.first
+                exitDualScreenMode(restoringTo: targetScreen, ensureHUDVisible: resolution.fellBackToSingleScreen)
+            } else if wasPending {
+                setHUDVisible(controller.isHUDVisible)
+            }
+        }
+    }
+
+    private func enterOrUpdateDualScreenMode(visualScreen: NSScreen, controlScreen: NSScreen) {
+        let wasDualScreen = isPresentingDualScreen
+        if !wasDualScreen {
+            preDualScreenWindowFrame = mainWindow.frame
+            mainWindow.removeChildWindow(hudWindow)
+            hudWindow.orderOut(nil)
+            hudWindow.contentView = nil
+            isPresentingDualScreen = true
+        }
+
+        if mainWindow.isMiniaturized {
+            mainWindow.deminiaturize(nil)
+        }
+        // Borderless full-bleed window avoids macOS Spaces blackout when "Displays have separate Spaces" is off
+        // and covers the secondary menu bar cleanly without stealing the MacBook desktop or Space.
+        mainWindow.allowsBorderlessFullScreenFrame = true
+        mainWindow.styleMask = [.borderless]
+        mainWindow.hasShadow = false
+        mainWindow.isMovable = false
+        mainWindow.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 1)
+        mainWindow.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        mainWindow.setFrame(visualScreen.frame, display: true)
+        mainWindow.orderFront(nil)
+        glView.updateDisplayLink(for: visualScreen)
+
+        let console = ensureControlsWindow(on: controlScreen)
+        if console.contentView !== hudHostingView {
+            hudHostingView.frame = NSRect(origin: .zero, size: console.contentLayoutRect.size)
+            console.contentView = hudHostingView
+        }
+        let targetFrame = controlsWindowFrame(
+            preferred: wasDualScreen ? console.frame : savedControlsWindowFrame,
+            on: controlScreen
+        )
+        if targetFrame != console.frame {
+            console.setFrame(targetFrame, display: true)
+        }
+        console.makeKeyAndOrderFront(nil)
+    }
+
+    private func exitDualScreenMode(restoringTo primaryScreen: NSScreen?, ensureHUDVisible: Bool) {
+        guard isPresentingDualScreen else { return }
+        isPresentingDualScreen = false
+
+        if let console = controlsWindow {
+            savedControlsWindowFrame = console.frame
+            console.contentView = nil
+            console.orderOut(nil)
+        }
+
+        applyStandardVisualWindowStyle(mainWindow)
+        if let visible = primaryScreen?.visibleFrame {
+            let restored = DisplayLayoutEngine.clampedFrame(
+                preDualScreenWindowFrame,
+                within: visible,
+                defaultSize: CGSize(width: 1280, height: 800)
+            )
+            mainWindow.setFrame(restored, display: true)
+        } else if let saved = preDualScreenWindowFrame {
+            mainWindow.setFrame(saved, display: true)
+        }
+        mainWindow.makeKeyAndOrderFront(nil)
+        glView.updateDisplayLink(for: mainWindow.screen)
+
+        hudHostingView.frame = NSRect(origin: .zero, size: mainWindow.contentLayoutRect.size)
+        hudWindow.contentView = hudHostingView
+        if ensureHUDVisible {
+            controller.showHUD()
+        }
+        setHUDVisible(controller.isHUDVisible)
+    }
+
+    private func ensureControlsWindow(on screen: NSScreen) -> NSWindow {
+        if let existing = controlsWindow {
+            return existing
+        }
+        let initialFrame = controlsWindowFrame(preferred: savedControlsWindowFrame, on: screen)
+        let window = NSWindow(
+            contentRect: initialFrame,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Trippy Visualizer — Controls"
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = .windowBackgroundColor
+        window.minSize = NSSize(width: 390, height: 540)
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        controlsWindow = window
+        return window
+    }
+
+    private func controlsWindowFrame(preferred: NSRect?, on screen: NSScreen) -> NSRect {
+        DisplayLayoutEngine.clampedFrame(
+            preferred,
+            within: screen.visibleFrame,
+            defaultSize: Self.defaultControlsWindowSize
+        )
+    }
+
     // MARK: - NSWindowDelegate
 
     func windowDidResize(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === mainWindow else { return }
         syncHUDFrame()
     }
 
     func windowDidMove(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === mainWindow else { return }
         syncHUDFrame()
     }
 
     func windowDidChangeScreen(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === mainWindow else { return }
         syncHUDFrame()
+        glView.updateDisplayLink(for: mainWindow.screen)
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === mainWindow else { return }
         syncHUDFrame()
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
-        syncHUDFrame()
+        guard (notification.object as? NSWindow) === mainWindow else { return }
+        if let pending = pendingDualScreenResolution {
+            pendingDualScreenResolution = nil
+            applyDisplayLayout(pending)
+        } else {
+            syncHUDFrame()
+        }
+    }
+
+    func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        guard window === mainWindow, pendingDualScreenResolution != nil else { return }
+        pendingDualScreenResolution = nil
+        controller.setDualScreenMode(false)
+        setHUDVisible(controller.isHUDVisible)
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if sender === controlsWindow {
+            // Closing the Controls window exits Dual-Screen Mode instead of stranding the borderless external window.
+            controller.setDualScreenMode(false)
+            return false
+        }
+        return true
     }
 
     func windowWillClose(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === mainWindow else { return }
+        controlsWindow?.orderOut(nil)
         glView?.shutdown()
     }
 
@@ -210,6 +464,9 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
             case "c":
                 self.controller.toggleSettingsPanel()
                 return nil
+            case "d":
+                self.controller.toggleDualScreenMode()
+                return nil
             case "o":
                 self.controller.cycleOverlay()
                 return nil
@@ -217,7 +474,7 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
                 self.controller.toggleHUD()
                 return nil
             case "f":
-                self.mainWindow.toggleFullScreen(nil)
+                self.toggleMainWindowFullscreen()
                 return nil
             case "s":
                 self.controller.presetLibrary.toggleFavorite()
@@ -259,6 +516,8 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(makeItem("Show / Hide Settings Panel", #selector(menuToggleSettings), ","))
         viewMenu.addItem(makeItem("Show / Hide Entire HUD", #selector(menuToggleHUD), "h"))
+        viewMenu.addItem(.separator())
+        viewMenu.addItem(makeItem("Visuals on External Display", #selector(menuToggleDualScreen), "d"))
         let fsItem = makeItem("Toggle Fullscreen", #selector(menuToggleFullscreen), "f")
         fsItem.keyEquivalentModifierMask = [.command, .control]
         viewMenu.addItem(fsItem)
@@ -266,6 +525,21 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
         mainMenu.addItem(viewItem)
 
         NSApp.mainMenu = mainMenu
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(menuToggleDualScreen):
+            menuItem.state = controller.isDualScreenActive ? .on : .off
+            menuItem.title = controller.isDualScreenAvailable
+                ? "Visuals on External Display"
+                : "Visuals on External Display (Requires 2nd Display)"
+            return controller.isDualScreenAvailable
+        case #selector(menuToggleSettings), #selector(menuToggleHUD), #selector(menuToggleFullscreen):
+            return !controller.isDualScreenActive
+        default:
+            return true
+        }
     }
 
     private func makeItem(_ title: String, _ action: Selector, _ key: String) -> NSMenuItem {
@@ -283,5 +557,6 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
     @objc private func menuToggleLock() { controller.toggleLock() }
     @objc private func menuToggleSettings() { controller.toggleSettingsPanel() }
     @objc private func menuToggleHUD() { controller.toggleHUD() }
-    @objc private func menuToggleFullscreen() { mainWindow.toggleFullScreen(nil) }
+    @objc private func menuToggleDualScreen() { controller.toggleDualScreenMode() }
+    @objc private func menuToggleFullscreen() { toggleMainWindowFullscreen() }
 }

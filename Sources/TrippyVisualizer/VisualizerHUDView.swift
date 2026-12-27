@@ -13,6 +13,18 @@ public struct VisualizerHUDView: View {
     }
 
     public var body: some View {
+        Group {
+            if controller.isDualScreenActive {
+                dualScreenControlsLayout
+            } else {
+                overlayLayout
+            }
+        }
+        .preferredColorScheme(.dark)
+        .animation(.easeOut(duration: 0.18), value: controller.isControlsExpanded)
+    }
+
+    private var overlayLayout: some View {
         ZStack(alignment: .topTrailing) {
             Color.clear
 
@@ -29,83 +41,115 @@ public struct VisualizerHUDView: View {
             }
             .padding(14)
         }
-        .preferredColorScheme(.dark)
-        .animation(.easeOut(duration: 0.18), value: controller.isControlsExpanded)
+    }
+
+    // MARK: - Dedicated Dual-Screen Controls Layout (Primary Screen Only)
+
+    private var dualScreenControlsLayout: some View {
+        VStack(spacing: 0) {
+            dualScreenHeader
+            Divider().opacity(0.35)
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 12) {
+                    analyzerSection
+                    Divider().opacity(0.25)
+                    nowPlayingAndQueueSection
+                    Divider().opacity(0.25)
+                    audioSourceSection
+                    Divider().opacity(0.25)
+                    overlayLayerSection
+                    Divider().opacity(0.25)
+                    tuningSection
+                    Divider().opacity(0.25)
+                    cycleAndPresetsSection(presetListMinHeight: 160, presetListMaxHeight: 280)
+                }
+                .padding(14)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var dualScreenHeader: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 7, height: 7)
+                        .shadow(color: Color.green.opacity(0.8), radius: 3)
+                    Text("EXTERNAL")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.green)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.green.opacity(0.16), in: Capsule())
+
+                externalDisplaySelector
+
+                Spacer(minLength: 4)
+
+                Text("\(Int(controller.fps.rounded())) FPS")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+
+                Button {
+                    controller.setDualScreenMode(false)
+                } label: {
+                    Label("Exit Dual", systemImage: "rectangle.compress.vertical")
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.purple.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .help("Return visuals and HUD to a single window (D)")
+            }
+
+            HStack(spacing: 8) {
+                nowPlayingStrip(maxTitleWidth: nil)
+                Spacer(minLength: 4)
+                transportControls(compact: true)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(Color.black.opacity(0.28))
     }
 
     // MARK: - Top Floating Pill
 
     private var topBar: some View {
         HStack(spacing: 10) {
-            // Audio live dot + Preset title
-            Circle()
-                .fill(controller.hasAudioSignal ? Color.green : Color.orange)
-                .frame(width: 8, height: 8)
-                .shadow(color: (controller.hasAudioSignal ? Color.green : Color.orange).opacity(0.8), radius: 4)
-
-            Text(library.currentPreset?.name ?? "No Presets Loaded")
-                .font(.system(size: 12.5, weight: .semibold))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: 280, alignment: .leading)
-
-            if let overlay = controller.activeOverlayPreset {
-                Text("+ \(overlay.name)")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.cyan)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2.5)
-                    .background(Color.cyan.opacity(0.18), in: Capsule())
-                    .lineLimit(1)
-            }
-
-            Button {
-                library.toggleFavorite()
-            } label: {
-                Image(systemName: library.isCurrentFavorite ? "star.fill" : "star")
-                    .foregroundStyle(library.isCurrentFavorite ? .yellow : .secondary)
-            }
-            .buttonStyle(.plain)
-            .help("Favorite Preset (S)")
+            nowPlayingStrip(maxTitleWidth: 280)
 
             Divider().frame(height: 16)
 
-            // Quick transport
-            HStack(spacing: 6) {
-                iconButton("backward.fill", help: "Previous Preset (←)") {
-                    controller.previousPreset()
-                }
-                Button {
-                    controller.toggleLock()
-                } label: {
-                    Label(
-                        controller.isLocked ? "Stay" : "Cycle",
-                        systemImage: controller.isLocked ? "lock.fill" : "repeat"
-                    )
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(controller.isLocked ? Color.purple.opacity(0.65) : Color.white.opacity(0.12))
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("Toggle Stay on Current vs Auto-Cycle (Space / L)")
-
-                iconButton("forward.fill", help: "Next Preset (→)") {
-                    controller.nextPreset()
-                }
-                iconButton("shuffle", help: "Random Preset (R)") {
-                    controller.randomPreset()
-                }
-            }
+            transportControls(compact: false)
 
             Divider().frame(height: 16)
 
             Text("\(Int(controller.fps.rounded())) FPS")
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(.secondary)
+
+            if controller.isDualScreenAvailable {
+                Button {
+                    controller.toggleDualScreenMode()
+                } label: {
+                    Label("Dual Screen", systemImage: "display.2")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(Color.green.opacity(0.28))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Show visuals on \(controller.activeExternalDisplayName ?? "external display") and keep controls here (D)")
+            }
 
             Button {
                 controller.toggleSettingsPanel()
@@ -137,12 +181,104 @@ public struct VisualizerHUDView: View {
         .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
     }
 
+    // MARK: - Shared Header & Display Controls
+
+    @ViewBuilder
+    private func nowPlayingStrip(maxTitleWidth: CGFloat?) -> some View {
+        Circle()
+            .fill(controller.hasAudioSignal ? Color.green : Color.orange)
+            .frame(width: 8, height: 8)
+            .shadow(color: (controller.hasAudioSignal ? Color.green : Color.orange).opacity(0.8), radius: 4)
+
+        Text(library.currentPreset?.name ?? "No Presets Loaded")
+            .font(.system(size: 12.5, weight: .semibold))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxWidth: maxTitleWidth, alignment: .leading)
+
+        if let overlay = controller.activeOverlayPreset {
+            Text("+ \(overlay.name)")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.cyan)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.cyan.opacity(0.18), in: Capsule())
+                .lineLimit(1)
+        }
+
+        Button {
+            library.toggleFavorite()
+        } label: {
+            Image(systemName: library.isCurrentFavorite ? "star.fill" : "star")
+                .foregroundStyle(library.isCurrentFavorite ? .yellow : .secondary)
+        }
+        .buttonStyle(.plain)
+        .help("Favorite Preset (S)")
+    }
+
+    private func transportControls(compact: Bool) -> some View {
+        HStack(spacing: compact ? 5 : 6) {
+            iconButton("backward.fill", help: "Previous Preset (←)") {
+                controller.previousPreset()
+            }
+            Button {
+                controller.toggleLock()
+            } label: {
+                Label(
+                    controller.isLocked ? "Stay" : "Cycle",
+                    systemImage: controller.isLocked ? "lock.fill" : "repeat"
+                )
+                .font(.system(size: compact ? 11 : 11.5, weight: .semibold))
+                .padding(.horizontal, compact ? 7 : 8)
+                .padding(.vertical, compact ? 3.5 : 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(controller.isLocked ? Color.purple.opacity(0.65) : Color.white.opacity(0.12))
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Stay on Current vs Auto-Cycle (Space / L)")
+
+            iconButton("forward.fill", help: "Next Preset (→)") {
+                controller.nextPreset()
+            }
+            iconButton("shuffle", help: "Random Preset (R)") {
+                controller.randomPreset()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var externalDisplaySelector: some View {
+        if controller.externalDisplays.count > 1 {
+            Picker("External Display", selection: Binding<CGDirectDisplayID>(
+                get: { controller.selectedExternalDisplayID ?? controller.externalDisplays.first?.id ?? 0 },
+                set: { controller.selectExternalDisplay($0) }
+            )) {
+                ForEach(controller.externalDisplays) { display in
+                    Text(display.name).tag(display.id)
+                }
+            }
+            .labelsHidden()
+            .controlSize(.small)
+        } else {
+            Text(controller.activeExternalDisplayName ?? "External Display")
+                .font(.system(size: 11.5, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+    }
+
     // MARK: - Collapsible Fine-Tuning & Preset Drawer
 
     private var inspectorPanel: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 11) {
                 analyzerSection
+                if controller.isDualScreenAvailable {
+                    Divider().opacity(0.25)
+                    dualScreenSection
+                }
                 Divider().opacity(0.25)
                 nowPlayingAndQueueSection
                 Divider().opacity(0.25)
@@ -152,7 +288,7 @@ public struct VisualizerHUDView: View {
                 Divider().opacity(0.25)
                 tuningSection
                 Divider().opacity(0.25)
-                cycleAndPresetsSection
+                cycleAndPresetsSection(presetListMinHeight: 110, presetListMaxHeight: 155)
             }
             .padding(14)
         }
@@ -164,6 +300,35 @@ public struct VisualizerHUDView: View {
                 .strokeBorder(.white.opacity(0.15), lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.55), radius: 18, y: 6)
+    }
+
+    // MARK: - Dual-Screen Setup (Shown Only When 2+ Displays Connected)
+
+    private var dualScreenSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Label("DUAL-SCREEN DISPLAY", systemImage: "display.2")
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(0.8)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Send to External") {
+                    controller.setDualScreenMode(true)
+                }
+                .font(.system(size: 10.5, weight: .semibold))
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                .controlSize(.mini)
+                .help("Show full-bleed visuals on external display while keeping controls private here (D)")
+            }
+
+            HStack(spacing: 8) {
+                Text("External")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                externalDisplaySelector
+            }
+        }
     }
 
     // MARK: - Now Playing & Song Queue
@@ -721,7 +886,7 @@ public struct VisualizerHUDView: View {
 
     // MARK: - Cycling & Preset Browser
 
-    private var cycleAndPresetsSection: some View {
+    private func cycleAndPresetsSection(presetListMinHeight: CGFloat, presetListMaxHeight: CGFloat) -> some View {
         let filtered = library.filteredPresets(query: controller.searchQuery)
         return VStack(alignment: .leading, spacing: 7) {
             HStack {
@@ -837,15 +1002,25 @@ public struct VisualizerHUDView: View {
                     }
                 }
             }
-            .frame(minHeight: 110, maxHeight: 155)
+            .frame(minHeight: presetListMinHeight, maxHeight: presetListMaxHeight)
             .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 8))
 
-            Text("Keys: C Controls · O Overlay · H HUD · Space Stay/Cycle · ←/→ · F Full")
+            Text(keyHintsText)
                 .font(.system(size: 9.5))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
+    }
+
+    private var keyHintsText: String {
+        if controller.isDualScreenActive {
+            return "Keys: D Exit Dual · O Overlay · Space Stay/Cycle · ←/→ · R Random · S Star"
+        }
+        if controller.isDualScreenAvailable {
+            return "Keys: C Controls · D Dual · O Overlay · H HUD · Space Stay/Cycle · ←/→ · F Full"
+        }
+        return "Keys: C Controls · O Overlay · H HUD · Space Stay/Cycle · ←/→ · F Full"
     }
 
     private func iconButton(_ systemName: String, help: String, action: @escaping () -> Void) -> some View {
