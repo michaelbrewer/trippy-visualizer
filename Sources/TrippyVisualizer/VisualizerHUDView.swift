@@ -7,6 +7,7 @@ public struct VisualizerHUDView: View {
     @ObservedObject var library: PresetLibrary
     @ObservedObject var nowPlaying: NowPlayingMonitor
     @ObservedObject var setlistPlayer: SetlistAudioPlayer
+    @ObservedObject var ambientPlayer: AmbientNoisePlayer
     @State private var isDropTargeted = false
 
     public init(controller: VisualizerController) {
@@ -14,6 +15,7 @@ public struct VisualizerHUDView: View {
         self.library = controller.presetLibrary
         self.nowPlaying = controller.nowPlayingMonitor
         self.setlistPlayer = controller.setlistPlayer
+        self.ambientPlayer = controller.ambientNoisePlayer
     }
 
     public var body: some View {
@@ -364,6 +366,8 @@ public struct VisualizerHUDView: View {
                         }
                         Divider().opacity(0.25)
                         audioSourceSection
+                        Divider().opacity(0.25)
+                        ambientNoiseSection
                         Divider().opacity(0.25)
                         tuningSection
                     }
@@ -1290,6 +1294,82 @@ public struct VisualizerHUDView: View {
         let ratio = Double(index) / Double(max(1, total - 1))
         let topColor: Color = ratio < 0.33 ? .purple : (ratio < 0.66 ? .cyan : .mint)
         return LinearGradient(colors: [topColor, topColor.opacity(0.45)], startPoint: .top, endPoint: .bottom)
+    }
+
+    // MARK: - Procedural Ambient Sound Bed
+
+    private var ambientNoiseSection: some View {
+        let activeMode = controller.ambientNoiseMode
+        let topRow: [AmbientNoiseMode] = [.off, .vinyl, .rain, .fire]
+        let bottomRow: [AmbientNoiseMode] = [.ocean, .pink, .brown]
+
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("AMBIENT SOUND BED")
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(0.8)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Toggle("Match Scene", isOn: Binding(
+                    get: { controller.ambientMatchScene },
+                    set: { controller.setAmbientMatchScene($0) }
+                ))
+                .toggleStyle(.checkbox)
+                .controlSize(.mini)
+                .font(.system(size: 10))
+                .help("Automatically pick a matching ambient texture when switching visualizations")
+            }
+
+            VStack(spacing: 5) {
+                HStack(spacing: 5) {
+                    ForEach(topRow, id: \.self) { mode in
+                        ambientModeChip(mode, isSelected: activeMode == mode)
+                    }
+                }
+                HStack(spacing: 5) {
+                    ForEach(bottomRow, id: \.self) { mode in
+                        ambientModeChip(mode, isSelected: activeMode == mode)
+                    }
+                }
+            }
+
+            if activeMode != .off {
+                HStack(spacing: 8) {
+                    Text("Volume")
+                        .font(.system(size: 11))
+                        .frame(width: 44, alignment: .leading)
+                    Slider(value: $controller.ambientNoiseVolume, in: 0.0...1.0)
+                        .controlSize(.mini)
+                    Text("\(Int((controller.ambientNoiseVolume * 100).rounded()))%")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, alignment: .trailing)
+                }
+            }
+
+            if let err = ambientPlayer.lastError {
+                Text(err)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func ambientModeChip(_ mode: AmbientNoiseMode, isSelected: Bool) -> some View {
+        Button {
+            controller.selectAmbientNoiseMode(mode)
+        } label: {
+            Text(mode.rawValue)
+                .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(isSelected ? (mode == .off ? Color.white.opacity(0.2) : Color.mint.opacity(0.45)) : Color.white.opacity(0.08))
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Audio Source

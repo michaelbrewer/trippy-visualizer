@@ -143,6 +143,16 @@ public final class VisualizerController: ObservableObject {
     @Published public private(set) var isDualScreenActive: Bool = false
     @Published public private(set) var selectedExternalDisplayID: CGDirectDisplayID?
 
+    // Ambient sound bed (procedural AVAudioSourceNode, isolated from visual DSP)
+    @Published public private(set) var ambientNoiseMode: AmbientNoiseMode = .off
+    @Published public var ambientNoiseVolume: Float = 0.30 {
+        didSet {
+            syncAmbientNoise()
+            savePreferences()
+        }
+    }
+    @Published public private(set) var ambientMatchScene: Bool = false
+
     // Live DSP telemetry
     @Published public private(set) var analysis = AudioAnalysisSnapshot()
     @Published public private(set) var fps: Double = 60
@@ -151,6 +161,7 @@ public final class VisualizerController: ObservableObject {
     public let captureManager: AudioCaptureManager
     public let nowPlayingMonitor = NowPlayingMonitor()
     public let setlistPlayer: SetlistAudioPlayer
+    public let ambientNoisePlayer = AmbientNoisePlayer()
     public weak var rendererView: ProjectMOpenGLView? {
         didSet { syncRendererInitialState() }
     }
@@ -164,6 +175,7 @@ public final class VisualizerController: ObservableObject {
     public private(set) var cachedCustomPresets: [PresetItem] = []
     public private(set) var cachedSampleMilkPresets: [PresetItem] = []
     private var isCapturePausedForLocalSetlist = false
+    private var hasStarted = false
     private var connectedDisplays: [DisplayDescriptor] = []
     private var preferredExternalDisplayID: CGDirectDisplayID?
     private var lastSignalDate = Date()
@@ -208,6 +220,14 @@ public final class VisualizerController: ObservableObject {
         self.setlistEntries = savedSetlist
         self.setlistDeck = SetlistDeckEngine(entries: savedSetlist)
 
+        let savedAmbientMode = defaults.string(forKey: "tv.ambientNoiseMode")
+            .flatMap(AmbientNoiseMode.init(rawValue:)) ?? .off
+        let savedAmbientVol = defaults.object(forKey: "tv.ambientNoiseVolume") as? Float ?? 0.30
+        let savedAmbientMatch = defaults.object(forKey: "tv.ambientMatchScene") as? Bool ?? false
+        self.ambientNoiseMode = savedAmbientMode
+        self.ambientNoiseVolume = max(0, min(1, savedAmbientVol.isFinite ? savedAmbientVol : 0.30))
+        self.ambientMatchScene = savedAmbientMatch
+
         self.presetLibrary = PresetLibrary()
         let capture = AudioCaptureManager()
         self.captureManager = capture
@@ -235,16 +255,47 @@ public final class VisualizerController: ObservableObject {
     }
 
     public func start() {
+        hasStarted = true
         restartAudioCapture()
         syncRendererInitialState()
+        syncAmbientNoise()
         nowPlayingMonitor.start()
     }
 
     public func stop() {
+        hasStarted = false
         nowPlayingMonitor.stop()
+        ambientNoisePlayer.stop()
         setlistPlayer.stop()
         isCapturePausedForLocalSetlist = false
         captureManager.stop()
+    }
+
+    // MARK: - Ambient Sound Bed
+
+    public func selectAmbientNoiseMode(_ mode: AmbientNoiseMode) {
+        ambientMatchScene = false
+        ambientNoiseMode = mode
+        syncAmbientNoise()
+        savePreferences()
+    }
+
+    public func setAmbientMatchScene(_ enabled: Bool) {
+        ambientMatchScene = enabled
+        if enabled {
+            ambientNoiseMode = AmbientNoiseMode.recommendedMode(forPresetName: presetLibrary.currentPreset?.name ?? "")
+        }
+        syncAmbientNoise()
+        savePreferences()
+    }
+
+    private func syncAmbientNoise() {
+        guard hasStarted else { return }
+        let didStartEngine = ambientNoisePlayer.configure(mode: ambientNoiseMode, volume: ambientNoiseVolume)
+        // If system audio tap started before our process had a Core Audio process object, recreate it once so ambient audio stays excluded.
+        if didStartEngine && audioSource == .systemAudio && !isCapturePausedForLocalSetlist && !captureManager.didExcludeSelfProcess {
+            restartAudioCapture()
+        }
     }
 
     public func refreshInputDevices() {
@@ -903,6 +954,13 @@ public final class VisualizerController: ObservableObject {
     private func loadPreset(_ preset: PresetItem, smooth: Bool) {
         lastPresetSwitchDate = Date()
         rendererView?.enqueuePreset(path: preset.url.path, kind: preset.kind, smooth: smooth)
+        if ambientMatchScene {
+            let matched = AmbientNoiseMode.recommendedMode(forPresetName: preset.name)
+            if ambientNoiseMode != matched {
+                ambientNoiseMode = matched
+            }
+            syncAmbientNoise()
+        }
     }
 
     private func syncRendererInitialState() {
@@ -976,5 +1034,8 @@ public final class VisualizerController: ObservableObject {
         defaults.set(overlayBlendMode.rawValue, forKey: "tv.overlayBlendMode")
         defaults.set(overlayOpacity, forKey: "tv.overlayOpacity")
         defaults.set(autoSwitchMode.rawValue, forKey: "tv.autoSwitchMode")
+        defaults.set(ambientNoiseMode.rawValue, forKey: "tv.ambientNoiseMode")
+        defaults.set(ambientNoiseVolume, forKey: "tv.ambientNoiseVolume")
+        defaults.set(ambientMatchScene, forKey: "tv.ambientMatchScene")
     }
 }
