@@ -164,14 +164,16 @@ public final class AmbientNoiseSynthesizer: @unchecked Sendable {
         let sr = (sampleRate.isFinite && sampleRate >= 8_000) ? sampleRate : 48_000
 
         // Non-blocking try-lock: if UI thread momentarily holds lock, keep previous target for this block.
+        let snapshot: (mode: AmbientNoiseMode, volume: Float, reset: Bool)? = params.withLockIfAvailable { state in
+            let reset = state.resetPending
+            if reset { state.resetPending = false }
+            return (state.mode, state.volume, reset)
+        }
         var shouldReset = false
-        params.withLockIfAvailable { state in
-            cachedTargetMode = state.mode
-            cachedTargetVolume = state.volume
-            if state.resetPending {
-                shouldReset = true
-                state.resetPending = false
-            }
+        if let snapshot {
+            cachedTargetMode = snapshot.mode
+            cachedTargetVolume = snapshot.volume
+            shouldReset = snapshot.reset
         }
 
         if shouldReset {
