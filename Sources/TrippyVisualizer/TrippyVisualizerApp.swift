@@ -158,6 +158,7 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
         window.title = "Trippy Visualizer"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
         window.hasShadow = true
         window.isMovable = true
     }
@@ -374,13 +375,35 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
         glView.updateDisplayLink(for: mainWindow.screen)
     }
 
+    func window(
+        _ window: NSWindow,
+        willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions
+    ) -> NSApplication.PresentationOptions {
+        guard window === mainWindow else { return proposedOptions }
+        let policy = DisplayLayoutEngine.singleScreenFullScreenPolicy
+        var options: NSApplication.PresentationOptions = []
+        if policy.fullScreen { options.insert(.fullScreen) }
+        if policy.hideDock { options.insert(.hideDock) }
+        if policy.hideMenuBar { options.insert(.hideMenuBar) }
+        if policy.autoHideMenuBar { options.insert(.autoHideMenuBar) }
+        return options
+    }
+
     func windowDidEnterFullScreen(_ notification: Notification) {
         guard (notification.object as? NSWindow) === mainWindow else { return }
+        controller.isFullscreen = true
+        syncHUDFrame()
+    }
+
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        guard window === mainWindow else { return }
+        controller.isFullscreen = false
         syncHUDFrame()
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
         guard (notification.object as? NSWindow) === mainWindow else { return }
+        controller.isFullscreen = false
         if let pending = pendingDualScreenResolution {
             pendingDualScreenResolution = nil
             applyDisplayLayout(pending)
@@ -432,6 +455,14 @@ final class TrippyVisualizerApp: NSObject, NSApplicationDelegate, NSWindowDelega
             if !mods.isEmpty { return event }
 
             switch event.keyCode {
+            case 53: // Escape — exit hidden-menubar fullscreen cleanly when not editing text
+                if DisplayLayoutEngine.shouldExitFullScreenOnEscape(
+                    isFullScreen: self.mainWindow.styleMask.contains(.fullScreen),
+                    isEditingText: false
+                ) {
+                    self.toggleMainWindowFullscreen()
+                    return nil
+                }
             case 49: // Space
                 self.controller.toggleLock()
                 return nil

@@ -49,8 +49,41 @@ public struct DisplayLayoutResolution: Equatable, Sendable {
     }
 }
 
+/// Fullscreen system-chrome policy shared between `TrippyVisualizerApp` and tests.
+/// AppKit requires `.hideMenuBar` to be paired with `.hideDock` (never `.autoHideDock`), and on notched
+/// macOS displays `.autoHideMenuBar` leaves `NSToolbarFullScreenWindow` pinned at alpha 1.0 over visuals.
+public struct FullScreenChromePolicy: Equatable, Sendable {
+    public let fullScreen: Bool
+    public let hideDock: Bool
+    public let hideMenuBar: Bool
+    public let autoHideMenuBar: Bool
+
+    public var isValidAppKitCombination: Bool {
+        if hideMenuBar && !hideDock { return false }
+        if hideMenuBar && autoHideMenuBar { return false }
+        return fullScreen
+    }
+
+    public init(fullScreen: Bool, hideDock: Bool, hideMenuBar: Bool, autoHideMenuBar: Bool) {
+        self.fullScreen = fullScreen
+        self.hideDock = hideDock
+        self.hideMenuBar = hideMenuBar
+        self.autoHideMenuBar = autoHideMenuBar
+    }
+}
+
 /// Pure display-routing rules for single-screen overlay vs Dual-Screen Mode (external visuals + private controls).
 public enum DisplayLayoutEngine {
+    public static let singleScreenFullScreenPolicy = FullScreenChromePolicy(
+        fullScreen: true,
+        hideDock: true,
+        hideMenuBar: true,
+        autoHideMenuBar: false
+    )
+
+    public static func shouldExitFullScreenOnEscape(isFullScreen: Bool, isEditingText: Bool) -> Bool {
+        isFullScreen && !isEditingText
+    }
     public static func resolve(
         displays: [DisplayDescriptor],
         dualScreenRequested: Bool,

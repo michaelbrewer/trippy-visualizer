@@ -23,6 +23,7 @@ public final class ProjectMOpenGLView: NSOpenGLView {
         var pendingPreset: (path: String, kind: PresetKind, smooth: Bool)?
         var pendingTexturePaths: [String]?
         var pendingViewport: (width: Int, height: Int)?
+        var isHUDVisible = true
         var isShuttingDown = false
     }
 
@@ -45,7 +46,11 @@ public final class ProjectMOpenGLView: NSOpenGLView {
     private var lastFrameTimestamp: CFTimeInterval = CACurrentMediaTime()
     private var lastTelemetryTimestamp: CFTimeInterval = 0
     private var smoothedFPS: Double = 60.0
+    private var lastReportedProjectMFPS: Int32 = 60
     private var lastLoadedPresetTime: CFTimeInterval = CACurrentMediaTime()
+    // Halfway between 120 Hz (8.33 ms) and 60 Hz (16.67 ms): skips odd ProMotion ticks cleanly
+    // while giving 60 Hz vsync >4 ms of arrival-jitter tolerance so frames never drop to 30/40 FPS.
+    private static let minFrameInterval: CFTimeInterval = 0.0125
 
     // Cumulative clocks for audio-reactive custom GLSL scenes
     private var elapsedTime: Double = 0
@@ -68,7 +73,9 @@ public final class ProjectMOpenGLView: NSOpenGLView {
             fatalError("Failed to create OpenGL 4.1 Core pixel format on macOS")
         }
         super.init(frame: frameRect, pixelFormat: pixelFormat)!
-        self.wantsBestResolutionOpenGLSurface = true
+        // Render at 1x logical pixels (~1728x1117 on 16" Retina, sharper than 1080p) and let
+        // macOS WindowServer hardware-upscale for 4x less GPU fragment work across all shaders & MilkDrop.
+        self.wantsBestResolutionOpenGLSurface = false
     }
 
     @available(*, unavailable)
@@ -184,6 +191,12 @@ public final class ProjectMOpenGLView: NSOpenGLView {
         }
     }
 
+    public func setHUDVisible(_ visible: Bool) {
+        sharedState.withLock { state in
+            state.isHUDVisible = visible
+        }
+    }
+
     public func shutdown() {
         let alreadyShuttingDown = sharedState.withLock { state -> Bool in
             if state.isShuttingDown { return true }
@@ -235,13 +248,19 @@ public final class ProjectMOpenGLView: NSOpenGLView {
     private func renderDisplayLinkFrame() {
         guard let ctx = openGLContext, let cglCtx = ctx.cglContextObj else { return }
 
+        let now = CACurrentMediaTime()
+        if (now - lastFrameTimestamp) < Self.minFrameInterval {
+            return
+        }
+
         let snapshotState = sharedState.withLock { state -> (
             shuttingDown: Bool,
             settings: RenderSettings,
             settingsDirty: Bool,
             preset: (String, PresetKind, Bool)?,
             texturePaths: [String]?,
-            viewport: (Int, Int)?
+            viewport: (Int, Int)?,
+            isHUDVisible: Bool
         ) in
             let out = (
                 state.isShuttingDown,
@@ -249,7 +268,8 @@ public final class ProjectMOpenGLView: NSOpenGLView {
                 state.settingsDirty,
                 state.pendingPreset,
                 state.pendingTexturePaths,
-                state.pendingViewport
+                state.pendingViewport,
+                state.isHUDVisible
             )
             state.settingsDirty = false
             state.pendingPreset = nil
@@ -266,14 +286,17 @@ public final class ProjectMOpenGLView: NSOpenGLView {
         CGLSetCurrentContext(cglCtx)
         guard let handle = projectMHandle else { return }
 
-        let now = CACurrentMediaTime()
         let dt = max(0.001, min(0.25, now - lastFrameTimestamp))
         lastFrameTimestamp = now
         elapsedTime += dt
 
         let instantFPS = 1.0 / dt
         smoothedFPS = smoothedFPS * 0.9 + instantFPS * 0.1
-        projectm_set_fps(handle, Int32(max(15, min(240, Int(smoothedFPS.rounded())))))
+        let targetPMFPS = Int32(max(15, min(120, Int(smoothedFPS.rounded()))))
+        if targetPMFPS != lastReportedProjectMFPS {
+            lastReportedProjectMFPS = targetPMFPS
+            projectm_set_fps(handle, targetPMFPS)
+        }
 
         // 1. Apply pending resize
         if let vp = snapshotState.viewport {
@@ -424,8 +447,9 @@ public final class ProjectMOpenGLView: NSOpenGLView {
         }
         CGLFlushDrawable(cglCtx)
 
-        // 6. Throttled (~30 Hz) telemetry update to SwiftUI HUD
-        if now - lastTelemetryTimestamp >= 0.033 {
+        // 6. Throttled telemetry update (20 Hz when HUD visible, 2 Hz when HUD hidden)
+        let telemetryInterval = snapshotState.isHUDVisible ? 0.05 : 0.50
+        if now - lastTelemetryTimestamp >= telemetryInterval {
             lastTelemetryTimestamp = now
             let update = TelemetryUpdate(analysis: analysis, fps: smoothedFPS, hasAudioSignal: hasSignal)
             Task { @MainActor [weak self] in

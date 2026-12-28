@@ -41,6 +41,14 @@ public struct TelemetryUpdate: Sendable {
     public let hasAudioSignal: Bool
 }
 
+/// Isolated observable store for high-frequency HUD telemetry (FPS + 24-band spectrum)
+/// so updating meters never forces the entire HUD / preset list to re-diff.
+@MainActor
+public final class LiveTelemetry: ObservableObject {
+    @Published public var analysis = AudioAnalysisSnapshot()
+    @Published public var fps: Double = 60
+}
+
 /// Central @MainActor state coordinating audio capture, DSP tuning, preset cycling, and HUD visibility.
 @MainActor
 public final class VisualizerController: ObservableObject {
@@ -55,7 +63,7 @@ public final class VisualizerController: ObservableObject {
     @Published public private(set) var inputDevices: [AudioInputDevice] = []
     @Published public private(set) var audioStatus: String = "Starting System Audio..."
     @Published public private(set) var hasAudioSignal: Bool = false
-    @Published public private(set) var secondsSinceAudioSignal: Double = 0
+    @Published public private(set) var showSilenceHint: Bool = false
 
     // Fine-tuning DSP parameters (persisted)
     @Published public var tuning: AudioTuningParameters {
@@ -131,7 +139,10 @@ public final class VisualizerController: ObservableObject {
     @Published public private(set) var setlistStatusMessage: String?
 
     // UI state
-    @Published public var isHUDVisible: Bool = true
+    @Published public var isHUDVisible: Bool = true {
+        didSet { rendererView?.setHUDVisible(isHUDVisible || isDualScreenActive) }
+    }
+    @Published public var isFullscreen: Bool = false
     @Published public var isControlsExpanded: Bool = true
     @Published public var selectedInspectorTab: InspectorTab = .visuals
     @Published public var songsPanelMode: SongsPanelMode = .autoFollow
@@ -140,7 +151,9 @@ public final class VisualizerController: ObservableObject {
     // Dual-Screen Mode state (available only when 2+ displays are connected)
     @Published public private(set) var externalDisplays: [DisplayDescriptor] = []
     @Published public private(set) var isDualScreenAvailable: Bool = false
-    @Published public private(set) var isDualScreenActive: Bool = false
+    @Published public private(set) var isDualScreenActive: Bool = false {
+        didSet { rendererView?.setHUDVisible(isHUDVisible || isDualScreenActive) }
+    }
     @Published public private(set) var selectedExternalDisplayID: CGDirectDisplayID?
 
     // Ambient sound bed (procedural AVAudioSourceNode, isolated from visual DSP)
@@ -153,9 +166,8 @@ public final class VisualizerController: ObservableObject {
     }
     @Published public private(set) var ambientMatchScene: Bool = false
 
-    // Live DSP telemetry
-    @Published public private(set) var analysis = AudioAnalysisSnapshot()
-    @Published public private(set) var fps: Double = 60
+    // Live DSP telemetry (isolated from root controller objectWillChange)
+    public let telemetry = LiveTelemetry()
 
     public let presetLibrary: PresetLibrary
     public let captureManager: AudioCaptureManager
@@ -305,8 +317,8 @@ public final class VisualizerController: ObservableObject {
     public func restartAudioCapture() {
         captureManager.ringBuffer.clear()
         lastSignalDate = Date()
-        secondsSinceAudioSignal = 0
-        hasAudioSignal = false
+        if showSilenceHint { showSilenceHint = false }
+        if hasAudioSignal { hasAudioSignal = false }
         captureManager.start(source: audioSource)
     }
 
@@ -840,16 +852,21 @@ public final class VisualizerController: ObservableObject {
     }
 
     public func receiveTelemetry(_ update: TelemetryUpdate) {
-        analysis = update.analysis
-        fps = update.fps
+        if isHUDVisible || isDualScreenActive {
+            telemetry.analysis = update.analysis
+            telemetry.fps = update.fps
+        }
         if update.hasAudioSignal {
-            hasAudioSignal = true
             lastSignalDate = Date()
-            secondsSinceAudioSignal = 0
+            if !hasAudioSignal { hasAudioSignal = true }
+            if showSilenceHint { showSilenceHint = false }
         } else {
-            secondsSinceAudioSignal = Date().timeIntervalSince(lastSignalDate)
-            if secondsSinceAudioSignal > 2.0 {
+            let silentFor = Date().timeIntervalSince(lastSignalDate)
+            if silentFor > 2.0 && hasAudioSignal {
                 hasAudioSignal = false
+            }
+            if silentFor > 3.5 && !showSilenceHint {
+                showSilenceHint = true
             }
         }
     }
@@ -964,6 +981,7 @@ public final class VisualizerController: ObservableObject {
     }
 
     private func syncRendererInitialState() {
+        rendererView?.setHUDVisible(isHUDVisible || isDualScreenActive)
         pushRenderSettings()
         syncTextureSearchPaths()
         if let initial = presetLibrary.currentPreset {

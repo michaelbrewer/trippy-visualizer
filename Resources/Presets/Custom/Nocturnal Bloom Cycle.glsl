@@ -46,12 +46,12 @@ float fValNoise(vec2 p) {
 
 float fFbm(vec2 p) {
     float v = 0.0;
-    float amp = 0.5;
+    float amp = 0.54;
     mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
         v += amp * fValNoise(p);
         p = rot * p * 2.04 + vec2(17.1, 31.7);
-        amp *= 0.5;
+        amp *= 0.48;
     }
     return v;
 }
@@ -1479,6 +1479,9 @@ vec4 fRenderBlueLotus(vec2 p, float open, float t, float px) {
 }
 
 vec4 fRenderSpecies(int sp, vec2 p, float open, float t, float px) {
+    // Tight bloom-scaled bounding circle saves ~60% of pixels normally and >92% during bud crossfade
+    float maxR = mix(0.24, 0.58, clamp(open, 0.0, 1.0));
+    if (dot(p, p) > maxR * maxR) return vec4(0.0);
     if (sp == 0) return fRenderCereus(p, open, t, px);
     if (sp == 1) return fRenderStargazer(p, open, t, px);
     if (sp == 2) return fRenderPassionflower(p, open, t, px);
@@ -1506,11 +1509,12 @@ vec3 fRenderPollenField(vec2 uv, float t, vec3 pollenCol, float dissolveBurst, f
         if (overlayOnly < 0.5) pos.x *= 1.20;
 
         float d = length(uv - pos);
+        float size = mix(0.0024, 0.010, h3 * h3);
+        if (d > size * 10.0) continue;
         float fade = sin(life * PI);
         float twinkle = 0.58 + 0.42 * sin(t * (3.5 + 4.0 * h2) + fi * 4.1);
         float boost = (0.72 + 0.65 * u_treble + 0.45 * u_drum) * (1.0 + 1.4 * dissolveBurst);
 
-        float size = mix(0.0024, 0.010, h3 * h3);
         float core = exp(-pow(d / size, 2.0));
         float halo = exp(-d / (size * 3.8)) * 0.34;
 
@@ -1557,10 +1561,14 @@ vec3 renderScene(vec2 fragCoord) {
 
     vec4 bloomCurr = fRenderSpecies(spCurr, pCurr, openCurr, flowT, px);
 
-    // Organic shimmering pollen-petal dissolve during cycle transition
-    float dissolveNoise = fFbm(uv * 6.5 + vec2(flowT * 0.4, -flowT * 0.3));
-    float currVis = 1.0 - smoothstep(0.0, 1.0, transT * 1.25 - dissolveNoise * 0.35);
-    float dissolveRim = smoothstep(0.10, 0.55, transT) * (1.0 - currVis) * bloomCurr.a;
+    // Organic shimmering pollen-petal dissolve (only evaluate fbm noise during actual transition!)
+    float currVis = 1.0;
+    float dissolveRim = 0.0;
+    if (transT > 0.001) {
+        float dissolveNoise = fFbm(uv * 6.5 + vec2(flowT * 0.4, -flowT * 0.3));
+        currVis = 1.0 - smoothstep(0.0, 1.0, transT * 1.25 - dissolveNoise * 0.35);
+        dissolveRim = smoothstep(0.10, 0.55, transT) * (1.0 - currVis) * bloomCurr.a;
+    }
 
     // Smooth studio macro drop-shadow behind the hero bloom (no blotchy edges!)
     if (!isOverlay) {

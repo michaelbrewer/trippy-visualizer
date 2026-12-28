@@ -81,9 +81,7 @@ public struct VisualizerHUDView: View {
 
                 Spacer(minLength: 4)
 
-                Text("\(Int(controller.fps.rounded())) FPS")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                FPSBadgeView(telemetry: controller.telemetry, fontSize: 10.5)
 
                 Button {
                     controller.setDualScreenMode(false)
@@ -126,9 +124,7 @@ public struct VisualizerHUDView: View {
 
             Divider().frame(height: 16)
 
-            Text("\(Int(controller.fps.rounded())) FPS")
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.secondary)
+            FPSBadgeView(telemetry: controller.telemetry, fontSize: 11)
 
             if controller.isDualScreenAvailable {
                 Button {
@@ -162,7 +158,10 @@ public struct VisualizerHUDView: View {
             .buttonStyle(.plain)
             .help("Toggle Settings Panel (C)")
 
-            iconButton("arrow.up.left.and.arrow.down.right", help: "Toggle Fullscreen (F)") {
+            iconButton(
+                controller.isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                help: controller.isFullscreen ? "Exit Fullscreen (F / Esc)" : "Enter Fullscreen (F)"
+            ) {
                 controller.onToggleFullscreen?()
             }
 
@@ -1227,73 +1226,7 @@ public struct VisualizerHUDView: View {
     // MARK: - Sonic Visualiser Live Analyzer
 
     private var analyzerSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("SPECTRUM & ONSET")
-                    .font(.system(size: 10, weight: .bold))
-                    .tracking(0.8)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(Color.pink)
-                        .opacity(Double(max(0.15, controller.analysis.drumOnsetLevel)))
-                        .frame(width: 8, height: 8)
-                        .scaleEffect(1.0 + CGFloat(controller.analysis.drumOnsetLevel) * 0.45)
-                    Text("DRUM")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(controller.analysis.drumOnsetLevel > 0.25 ? .pink : .secondary)
-                }
-            }
-
-            // 24-band log-spaced spectrum
-            GeometryReader { geo in
-                let bars = controller.analysis.spectrum24
-                let count = max(1, bars.count)
-                let spacing: CGFloat = 2
-                let barWidth = max(2, (geo.size.width - spacing * CGFloat(count - 1)) / CGFloat(count))
-                HStack(alignment: .bottom, spacing: spacing) {
-                    ForEach(0..<count, id: \.self) { idx in
-                        let level = CGFloat(max(0.04, min(1.0, bars[idx])))
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(barGradient(index: idx, total: count))
-                            .frame(width: barWidth, height: max(2, geo.size.height * level))
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-            }
-            .frame(height: 36)
-
-            // Bass / Mid / Treble meters
-            HStack(spacing: 8) {
-                bandMeter(label: "BASS", value: controller.analysis.bassLevel, color: .purple)
-                bandMeter(label: "MID", value: controller.analysis.midLevel, color: .cyan)
-                bandMeter(label: "TREB", value: controller.analysis.trebleLevel, color: .mint)
-            }
-        }
-    }
-
-    private func bandMeter(label: String, value: Float, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .font(.system(size: 9, weight: .bold, design: .monospaced))
-                .foregroundStyle(.secondary)
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.1))
-                    Capsule()
-                        .fill(color)
-                        .frame(width: geo.size.width * CGFloat(max(0, min(1, value))))
-                }
-            }
-            .frame(height: 5)
-        }
-    }
-
-    private func barGradient(index: Int, total: Int) -> LinearGradient {
-        let ratio = Double(index) / Double(max(1, total - 1))
-        let topColor: Color = ratio < 0.33 ? .purple : (ratio < 0.66 ? .cyan : .mint)
-        return LinearGradient(colors: [topColor, topColor.opacity(0.45)], startPoint: .top, endPoint: .bottom)
+        LiveAnalyzerSectionView(telemetry: controller.telemetry)
     }
 
     // MARK: - Procedural Ambient Sound Bed
@@ -1430,7 +1363,7 @@ public struct VisualizerHUDView: View {
                 }
             }
 
-            if !setlistPlayer.isPlaying && controller.audioSource == .systemAudio && !controller.hasAudioSignal && controller.secondsSinceAudioSignal > 3.5 {
+            if !setlistPlayer.isPlaying && controller.audioSource == .systemAudio && !controller.hasAudioSignal && controller.showSilenceHint {
                 HStack(spacing: 6) {
                     Image(systemName: "waveform.badge.exclamationmark")
                         .foregroundStyle(.orange)
@@ -1724,5 +1657,89 @@ public struct VisualizerHUDView: View {
         }
         .buttonStyle(.plain)
         .help(help)
+    }
+}
+
+/// Micro-views observing `LiveTelemetry` directly so 20 Hz spectrum/FPS updates never re-diff the rest of the HUD.
+private struct FPSBadgeView: View {
+    @ObservedObject var telemetry: LiveTelemetry
+    let fontSize: CGFloat
+
+    var body: some View {
+        Text("\(Int(telemetry.fps.rounded())) FPS")
+            .font(.system(size: fontSize, design: .monospaced))
+            .foregroundStyle(.secondary)
+    }
+}
+
+private struct LiveAnalyzerSectionView: View {
+    @ObservedObject var telemetry: LiveTelemetry
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("SPECTRUM & ONSET")
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(0.8)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(Color.pink)
+                        .opacity(Double(max(0.15, telemetry.analysis.drumOnsetLevel)))
+                        .frame(width: 8, height: 8)
+                        .scaleEffect(1.0 + CGFloat(telemetry.analysis.drumOnsetLevel) * 0.45)
+                    Text("DRUM")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(telemetry.analysis.drumOnsetLevel > 0.25 ? .pink : .secondary)
+                }
+            }
+
+            GeometryReader { geo in
+                let bars = telemetry.analysis.spectrum24
+                let count = max(1, bars.count)
+                let spacing: CGFloat = 2
+                let barWidth = max(2, (geo.size.width - spacing * CGFloat(count - 1)) / CGFloat(count))
+                HStack(alignment: .bottom, spacing: spacing) {
+                    ForEach(0..<count, id: \.self) { idx in
+                        let level = CGFloat(max(0.04, min(1.0, bars[idx])))
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(barGradient(index: idx, total: count))
+                            .frame(width: barWidth, height: max(2, geo.size.height * level))
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            }
+            .frame(height: 36)
+
+            HStack(spacing: 8) {
+                bandMeter(label: "BASS", value: telemetry.analysis.bassLevel, color: .purple)
+                bandMeter(label: "MID", value: telemetry.analysis.midLevel, color: .cyan)
+                bandMeter(label: "TREB", value: telemetry.analysis.trebleLevel, color: .mint)
+            }
+        }
+    }
+
+    private func bandMeter(label: String, value: Float, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                .foregroundStyle(.secondary)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.1))
+                    Capsule()
+                        .fill(color)
+                        .frame(width: geo.size.width * CGFloat(max(0, min(1, value))))
+                }
+            }
+            .frame(height: 5)
+        }
+    }
+
+    private func barGradient(index: Int, total: Int) -> LinearGradient {
+        let ratio = Double(index) / Double(max(1, total - 1))
+        let topColor: Color = ratio < 0.33 ? .purple : (ratio < 0.66 ? .cyan : .mint)
+        return LinearGradient(colors: [topColor, topColor.opacity(0.45)], startPoint: .top, endPoint: .bottom)
     }
 }

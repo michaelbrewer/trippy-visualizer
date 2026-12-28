@@ -656,6 +656,133 @@ void evalPassionflower(vec2 p, float bloom, float aa, float treble, float bass,
     outSdf = sdf;
 }
 
+// ============================================================================
+// SPECIES 4: FLAME LILY (Gloriosa superba)
+// Six fiercely reflexed, crimped wavy flame-tongued tepals grading from bright
+// sunlit gold base -> molten tangerine -> fiery scarlet-crimson tips with
+// luminous yellow margins, plus 6 wide-spreading stamens & bold yellow anthers
+// ============================================================================
+void evalFlameLily(vec2 p, float bloom, float aa, float treble, float bass,
+                   out vec3 outCol, out float outAlpha, out float outSdf) {
+    float r = length(p);
+    float ang = atan(p.y, p.x);
+
+    float openOut  = mix(0.32, 1.05, bloom);
+    float openIn   = mix(0.28, 0.98, smoothstep(0.08, 0.96, bloom));
+    float stamOpen = smoothstep(0.18, 0.94, bloom);
+
+    vec3 col = vec3(0.0);
+    float alpha = 0.0;
+    float sdf = 10.0;
+
+    // Two alternating tiers of 3 deeply crimped, serpentine-waved flame tepals (= 6 fiery tongues)
+    for (int tier = 0; tier < 2; tier++) {
+        float phase = (tier == 0) ? 0.0 : (PI / 3.0);
+        float pLen  = (tier == 0) ? (0.94 * openOut) : (0.88 * openIn);
+        float pWid  = (tier == 0) ? (0.172 * mix(0.48, 1.0, bloom)) : (0.160 * mix(0.46, 1.0, bloom));
+
+        vec3 fPet = foldPetals(p, 3.0, phase);
+        vec2 q = fPet.xy;
+        float tApprox = clamp((q.x - 0.03) / max(pLen, 0.01), 0.0, 1.0);
+        // Pronounced flame-like serpentine sway + iconic Gloriosa crimped ruffled edges
+        float swaySign = (tier == 0) ? 1.0 : -1.0;
+        q.y += swaySign * sin(tApprox * PI * 3.0 + float(tier) * 1.1) * 0.032 * smoothstep(0.10, 0.94, tApprox) * openOut;
+        float crimp = 0.30 * (0.78 + 0.22 * sin(tApprox * 26.0));
+        vec3 pet = evalPetal(q, 0.036 * openOut, pLen, pWid, 0.45, 0.74, crimp);
+        sdf = min(sdf, pet.x);
+        float mPet = smoothstep(aa * 1.4, -aa * 1.4, pet.x);
+
+        if (tier == 1) {
+            col *= mix(1.0, 0.36, smoothstep(0.055, -0.005, pet.x) * (1.0 - mPet) * alpha);
+        }
+
+        if (mPet > 0.001) {
+            float t = pet.y;
+            float vn = abs(pet.z);
+
+            // Iconic Gloriosa superba fire palette: small lime-gold base -> blazing tangerine -> rich fiery scarlet blade with crisp sunlit-gold ruffled rim!
+            vec3 limeBase     = vec3(0.76, 0.95, 0.16);
+            vec3 brightGold   = vec3(1.00, 0.90, 0.10);
+            vec3 moltenOrange = vec3(1.00, 0.36, 0.02);
+            vec3 fieryScarlet = vec3(0.96, 0.04, 0.12);
+            vec3 deepCrimson  = vec3(0.58, 0.01, 0.08);
+
+            // Fiery scarlet dominates the mid-to-outer blade while gold glows at base & wavy margins
+            vec3 pCol = mix(limeBase, brightGold, smoothstep(0.02, 0.16, t));
+            pCol = mix(pCol, moltenOrange, smoothstep(0.15, 0.34, t));
+            pCol = mix(pCol, fieryScarlet, smoothstep(0.28, 0.54, t));
+            pCol = mix(pCol, deepCrimson, smoothstep(0.78, 1.00, t) * 0.44);
+
+            // Signature bright sunlit-gold crimped margin glowing along the wavy flame edges!
+            float rippleEdge = 0.64 + 0.08 * sin(t * PI * 9.0);
+            float goldEdge = smoothstep(rippleEdge, 0.88, vn) * smoothstep(0.96, 0.56, t);
+            pCol = mix(pCol, brightGold, goldEdge * 0.95);
+
+            // Luminous gold-orange flame keel + sculpted ruffled folds
+            float keel = exp(-vn * 11.0);
+            pCol = mix(pCol, mix(brightGold, moltenOrange, smoothstep(0.18, 0.62, t)), keel * 0.44);
+            float crimpShade = 0.5 + 0.5 * sin(t * 28.0 + vn * 9.0);
+            float veins = 0.5 + 0.5 * sin(pet.z * 16.0 - t * 4.0);
+            float archShade = mix(0.76, 1.16, smoothstep(0.0, 0.42, t))
+                            * mix(1.06, 0.86, smoothstep(0.76, 1.0, t))
+                            * (0.89 + 0.10 * veins + 0.09 * crimpShade * smoothstep(0.40, 0.95, vn));
+            pCol *= archShade;
+            pCol += vec3(0.24, 0.11, 0.01) * (goldEdge + keel * 0.45) * (0.35 + bass * 0.48);
+
+            col = mix(col, pCol, mPet);
+            alpha = max(alpha, mPet);
+        }
+    }
+
+    // Deep lime-emerald star throat & central 3-lobed ovary core
+    float throatM = smoothstep(0.16 * openOut, 0.02, r);
+    col = mix(col, vec3(0.22, 0.46, 0.06), throatM * 0.58 * alpha);
+
+    // 6 Bold Wide-Spreading Chartreuse-Gold Filaments + Large Prominent Yellow Anthers!
+    vec3 fSt = foldPetals(p, 6.0, PI / 6.0);
+    float filLen = 0.52 * mix(0.28, 1.0, stamOpen) * (1.0 + bass * 0.08);
+    vec2 qFil = fSt.xy;
+    float filCurve = 0.028 * sin((qFil.x / max(filLen, 0.01)) * PI);
+    float dFil = length(vec2(qFil.x - clamp(qFil.x, 0.04, filLen), qFil.y - filCurve)) - 0.014;
+    // Subtle dark cast shadow beneath each aggressive spreading stamen
+    float dFilSh = length(vec2((qFil.x + 0.014) - clamp(qFil.x + 0.014, 0.04, filLen), qFil.y - 0.014 - filCurve)) - 0.016;
+    col *= mix(1.0, 0.46, smoothstep(aa * 3.0, -aa, dFilSh) * stamOpen * alpha);
+
+    float mFil = smoothstep(aa * 1.4, -aa * 1.4, dFil) * stamOpen;
+    vec3 filCol = mix(vec3(0.56, 0.92, 0.24), vec3(1.00, 0.94, 0.36), smoothstep(0.06, filLen, qFil.x));
+    col = mix(col, filCol, mFil);
+    alpha = max(alpha, mFil);
+
+    // Large versatile T-mounted yellow-saffron anthers held prominently outside the flame heart
+    vec2 anthPos = qFil - vec2(filLen, 0.0);
+    vec2 aRot = rot2(1.42) * anthPos; // Transverse T-bar orientation
+    float anthHalf = 0.078 * mix(0.45, 1.0, stamOpen);
+    float dAnth = length(vec2(aRot.x - clamp(aRot.x, -anthHalf, anthHalf), aRot.y)) - 0.026 * mix(0.48, 1.0, stamOpen);
+    float dAnthSh = length(vec2((aRot.x + 0.012) - clamp(aRot.x + 0.012, -anthHalf, anthHalf), aRot.y - 0.012)) - 0.030 * mix(0.48, 1.0, stamOpen);
+    col *= mix(1.0, 0.42, smoothstep(aa * 3.2, -aa, dAnthSh) * stamOpen * alpha);
+
+    float mAnth = smoothstep(aa * 1.4, -aa * 1.4, dAnth) * stamOpen;
+    if (mAnth > 0.001) {
+        vec3 saffron = mix(vec3(0.84, 0.50, 0.02), vec3(1.00, 0.94, 0.20), smoothstep(0.026, -0.020, aRot.y));
+        saffron += vec3(1.00, 0.96, 0.52) * smoothstep(0.022, 0.0, abs(aRot.y + 0.006)) * (0.45 + treble * 0.60);
+        col = mix(col, saffron, mAnth);
+        alpha = max(alpha, mAnth);
+    }
+
+    // Sculpted glossy emerald-lime 3-chambered central ovary & radiating 3-branch style
+    float dOvary = r - 0.068 * mix(0.45, 1.0, bloom) * (1.0 + 0.14 * cos(ang * 3.0));
+    float mOvary = smoothstep(aa * 1.5, -aa * 1.5, dOvary);
+    if (mOvary > 0.001) {
+        vec3 ovCol = mix(vec3(0.20, 0.56, 0.10), vec3(0.84, 0.98, 0.34), smoothstep(0.065, 0.012, r));
+        col = mix(col, ovCol, mOvary);
+        alpha = max(alpha, mOvary);
+    }
+
+    outCol = col;
+    outAlpha = alpha;
+    outSdf = sdf;
+}
+
 void evalSpeciesFlower(int species, vec2 localP, float bloom, float aa, float treble, float bass,
                        out vec3 col, out float alpha, out float sdf) {
     if (species == 0) {
@@ -664,8 +791,10 @@ void evalSpeciesFlower(int species, vec2 localP, float bloom, float aa, float tr
         evalStargazer(localP, bloom, aa, treble, bass, col, alpha, sdf);
     } else if (species == 2) {
         evalBlueLotus(localP, bloom, aa, treble, bass, col, alpha, sdf);
-    } else {
+    } else if (species == 3) {
         evalPassionflower(localP, bloom, aa, treble, bass, col, alpha, sdf);
+    } else {
+        evalFlameLily(localP, bloom, aa, treble, bass, col, alpha, sdf);
     }
 }
 
@@ -673,7 +802,8 @@ vec3 speciesTint(int species) {
     if (species == 0) return vec3(1.00, 0.80, 0.52); // Pearlescent Gold / Bronze Cereus
     if (species == 1) return vec3(1.00, 0.14, 0.54); // Vivid Magenta Stargazer
     if (species == 2) return vec3(0.14, 0.76, 1.00); // Electric Sapphire Blue Lotus
-    return vec3(0.56, 0.24, 1.00);                   // Violet-Turquoise Passionflower
+    if (species == 3) return vec3(0.56, 0.24, 1.00); // Violet-Turquoise Passionflower
+    return vec3(1.00, 0.42, 0.06);                   // Blazing Scarlet-Gold Flame Lily
 }
 
 // ============================================================================
@@ -719,8 +849,8 @@ vec3 renderScene(vec2 fragCoord) {
 
     float bayFrac = fract(logDepth);
     float bayId   = floor(logDepth);
-    int wallSpecies = int(mod(bayId + 3.0, 4.0));
-    int nextSpecies = int(mod(bayId + 4.0, 4.0));
+    int wallSpecies = int(mod(bayId + 4.0, 5.0));
+    int nextSpecies = int(mod(bayId + 5.0, 5.0));
     vec3 wallTint = mix(speciesTint(wallSpecies), speciesTint(nextSpecies), smoothstep(0.30, 0.85, bayFrac));
 
     // Domain-warped iridescent liquid plasma veins inside the 12-fold mirrored glass walls
@@ -864,7 +994,7 @@ vec3 renderScene(vec2 fragCoord) {
     for (int k = 5; k >= 0; k--) {
         float depthIdx = float(k) + (1.0 - fracT); // 0.0 (exiting corners) .. 6.0 (emerging from core)
         float ringId   = ringBase + float(k);
-        int species    = int(mod(ringId + 3.0, 4.0));
+        int species    = int(mod(ringId + 4.0, 5.0));
 
         // Perspective ring radius in screen space
         float rRing = R0 * pow(zRatio, -depthIdx);
