@@ -740,7 +740,7 @@ vec3 renderParrotAndMagic(vec2 p, vec3 bg, float aa, bool overlay, bool lumaKey)
         for (int r = 0; r < 2; r++) {
             float fr = float(r);
             float cycle = fract(u_audioTime * 0.72 + fr * 0.5);
-            float rad = 0.09 + cycle * 0.26;
+            float rad = 0.072 + cycle * 0.21;
             float dRing = abs(length(p - parrotPos) - rad);
             float fade = (1.0 - cycle) * smoothstep(0.0, 0.14, cycle) * drumEnergy;
             vec3 ringCol = (r == 0) ? vec3(1.0, 0.86, 0.26) : vec3(0.18, 0.96, 0.94);
@@ -751,7 +751,7 @@ vec3 renderParrotAndMagic(vec2 p, vec3 bg, float aa, bool overlay, bool lumaKey)
         for (int r = 0; r < 2; r++) {
             float fr = float(r);
             float cycle = fract(u_audioTime * 0.72 + fr * 0.5);
-            float rad = 0.12 + cycle * 0.21;
+            float rad = 0.096 + cycle * 0.17;
             float burstScale = (1.0 - cycle) * smoothstep(0.0, 0.16, cycle) * clamp(drumEnergy, 0.45, 1.25);
             for (int k = 0; k < 6; k++) {
                 float fk = float(k);
@@ -802,7 +802,7 @@ vec3 renderParrotAndMagic(vec2 p, vec3 bg, float aa, bool overlay, bool lumaKey)
     }
 
     // --- Transform into Parrot-Local Space (+X forward/head, -X tail, +Y dorsal, -Y belly) ---
-    float parrotScale = 1.06;
+    float parrotScale = 0.85;
     vec2 bp = (p - parrotPos) / parrotScale;
     bp.x *= dirX;
     bp = rot2(-pitch) * bp;
