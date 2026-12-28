@@ -20,6 +20,7 @@ public struct AudioInputDevice: Identifiable, Equatable, Hashable, Sendable {
 public final class AudioCaptureManager {
     public let ringBuffer: StereoAudioRingBuffer
     public var onStatusChange: ((String) -> Void)?
+    public private(set) var didExcludeSelfProcess: Bool = false
 
     private let ioQueue = DispatchQueue(label: "com.trippyvisualizer.audio.io", qos: .userInteractive)
     private let stateLock = NSLock()
@@ -131,6 +132,7 @@ public final class AudioCaptureManager {
         if let selfProcessObj = Self.translateCurrentProcessToAudioObject() {
             excludedProcesses.append(selfProcessObj)
         }
+        didExcludeSelfProcess = !excludedProcesses.isEmpty
 
         let tapDesc = CATapDescription(stereoGlobalTapButExcludeProcesses: excludedProcesses)
         tapDesc.name = "TrippyVisualizer System Audio"

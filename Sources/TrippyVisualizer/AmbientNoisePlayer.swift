@@ -15,6 +15,7 @@ public final class AmbientNoisePlayer: ObservableObject {
     private var sourceNode: AVAudioSourceNode?
     private var activeMode: AmbientNoiseMode = .off
     private var activeVolume: Float = 0.30
+    private var fadeOutStopTask: Task<Void, Never>?
     private nonisolated(unsafe) var configChangeObserver: NSObjectProtocol?
 
     public init() {
@@ -35,29 +36,56 @@ public final class AmbientNoisePlayer: ObservableObject {
         }
     }
 
-    public func configure(mode: AmbientNoiseMode, volume: Float) {
+    /// Updates ambient mode & volume. Fades out smoothly (~100 ms) before halting `AVAudioEngine` when turning off.
+    /// Returns `true` when the engine transitioned from stopped to running.
+    @discardableResult
+    public func configure(mode: AmbientNoiseMode, volume: Float) -> Bool {
         activeMode = mode
         activeVolume = volume
-        synthesizer.update(mode: mode, volume: volume)
+        fadeOutStopTask?.cancel()
+        fadeOutStopTask = nil
 
         if mode == .off || volume <= 0.001 {
-            stop()
-        } else if !isRunning {
-            start()
+            synthesizer.update(mode: .off, volume: 0)
+            if isRunning {
+                // Allow ~100 ms for the synthesizer's 25 ms exponential fade-out to reach silence before stopping engine
+                fadeOutStopTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 110_000_000)
+                    guard !Task.isCancelled, let self else { return }
+                    guard self.activeMode == .off || self.activeVolume <= 0.001 else { return }
+                    self.haltEngineNow()
+                }
+            }
+            return false
         }
+
+        synthesizer.update(mode: mode, volume: volume)
+        if !isRunning {
+            return start()
+        }
+        return false
     }
 
     public func stop() {
-        synthesizer.update(mode: .off, volume: 0)
+        fadeOutStopTask?.cancel()
+        fadeOutStopTask = nil
+        activeMode = .off
+        activeVolume = 0
+        haltEngineNow()
+    }
+
+    // MARK: - Private
+
+    private func haltEngineNow() {
+        synthesizer.reset()
         if engine.isRunning {
             engine.stop()
         }
         isRunning = false
     }
 
-    // MARK: - Private
-
-    private func start() {
+    @discardableResult
+    private func start() -> Bool {
         lastError = nil
         let outputFormat = engine.outputNode.outputFormat(forBus: 0)
         let sampleRate = (outputFormat.sampleRate.isFinite && outputFormat.sampleRate >= 8_000)
@@ -65,7 +93,7 @@ public final class AmbientNoisePlayer: ObservableObject {
             : 48_000
         guard let renderFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2) else {
             lastError = "Unable to create stereo format for ambient audio"
-            return
+            return false
         }
 
         if let existing = sourceNode {
@@ -74,19 +102,7 @@ public final class AmbientNoisePlayer: ObservableObject {
             sourceNode = nil
         }
 
-        let synth = synthesizer
-        let node = AVAudioSourceNode(format: renderFormat) { _, _, frameCount, audioBufferList -> OSStatus in
-            let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
-            let frames = Int(frameCount)
-            guard frames > 0, abl.count >= 2,
-                  let leftPtr = abl[0].mData?.assumingMemoryBound(to: Float.self),
-                  let rightPtr = abl[1].mData?.assumingMemoryBound(to: Float.self) else {
-                return noErr
-            }
-            synth.renderStereo(left: leftPtr, right: rightPtr, frameCount: frames, sampleRate: sampleRate)
-            return noErr
-        }
-
+        let node = Self.makeSourceNode(format: renderFormat, sampleRate: sampleRate, synthesizer: synthesizer)
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: renderFormat)
         sourceNode = node
@@ -95,18 +111,49 @@ public final class AmbientNoisePlayer: ObservableObject {
             engine.prepare()
             try engine.start()
             isRunning = true
+            return true
         } catch {
             lastError = "Ambient audio failed: \(error.localizedDescription)"
             isRunning = false
+            return false
+        }
+    }
+
+    /// Created in a `nonisolated` context so `AVAudioSourceNodeRenderBlock` does NOT inherit `@MainActor`
+    /// isolation and trap under Swift 6 dynamic actor checks on Core Audio's real-time thread.
+    private nonisolated static func makeSourceNode(
+        format: AVAudioFormat,
+        sampleRate: Double,
+        synthesizer: AmbientNoiseSynthesizer
+    ) -> AVAudioSourceNode {
+        AVAudioSourceNode(format: format) { isSilence, _, frameCount, audioBufferList -> OSStatus in
+            let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
+            let frames = Int(frameCount)
+            let requiredBytes = frames * MemoryLayout<Float>.size
+            guard frames > 0, abl.count >= 2,
+                  Int(abl[0].mDataByteSize) >= requiredBytes,
+                  Int(abl[1].mDataByteSize) >= requiredBytes,
+                  let leftPtr = abl[0].mData?.assumingMemoryBound(to: Float.self),
+                  let rightPtr = abl[1].mData?.assumingMemoryBound(to: Float.self) else {
+                isSilence.pointee = true
+                for i in 0..<abl.count {
+                    if let ptr = abl[i].mData {
+                        memset(ptr, 0, Int(abl[i].mDataByteSize))
+                    }
+                }
+                return noErr
+            }
+            synthesizer.renderStereo(left: leftPtr, right: rightPtr, frameCount: frames, sampleRate: sampleRate)
+            return noErr
         }
     }
 
     private func handleConfigurationChange() {
-        guard activeMode != .off, activeVolume > 0.001 else { return }
+        guard activeMode != .off, activeVolume > 0.001, isRunning else { return }
         if engine.isRunning {
             engine.stop()
         }
         isRunning = false
-        start()
+        _ = start()
     }
 }

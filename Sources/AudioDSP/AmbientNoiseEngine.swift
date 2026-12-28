@@ -4,7 +4,7 @@ import os
 /// Procedural ambient background soundscapes synthesized in real time with zero audio files.
 /// Designed to run on Trippy Visualizer's own audio output (excluded from the system audio tap)
 /// so users hear cozy ambience underneath their music without polluting beat/drum detection.
-public enum AmbientNoiseMode: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
+public enum AmbientNoiseMode: String, CaseIterable, Equatable, Hashable, Sendable {
     case off = "Off"
     case vinyl = "Vinyl"
     case rain = "Rain"
@@ -13,31 +13,41 @@ public enum AmbientNoiseMode: String, CaseIterable, Codable, Equatable, Hashable
     case pink = "Pink"
     case brown = "Brown"
 
-    /// Suggests a complementary ambient layer for a visualization name.
+    /// Suggests a complementary ambient layer for a visualization name using word-level matching
+    /// to avoid false positives (e.g. "scatter" or "cathedral" must not match "cat").
     public static func recommendedMode(forPresetName name: String) -> AmbientNoiseMode {
         let lower = name.lowercased()
-        if lower.contains("hamster") || lower.contains("vinyl") {
+        let words = Set(lower.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
+
+        if words.contains("hamster") || words.contains("vinyl") {
             return .vinyl
         }
-        if lower.contains("cat") || lower.contains("fire") || lower.contains("hearth") {
+        if words.contains("cat") || words.contains("fire") || words.contains("fireside") || words.contains("hearth") {
             return .fire
         }
-        if lower.contains("parrot") || lower.contains("abyss") || lower.contains("ocean") || lower.contains("tropical") {
+        if words.contains("parrot") || words.contains("abyss") || words.contains("ocean") || words.contains("tropical") {
             return .ocean
         }
-        if lower.contains("northern") || lower.contains("mountain") || lower.contains("metropolis") || lower.contains("cyber") {
+        if words.contains("northern") || words.contains("mountains") || words.contains("metropolis") || words.contains("cyber") {
             return .rain
         }
-        if lower.contains("black hole") || lower.contains("milky") || lower.contains("prism") || lower.contains("mandala") {
+        if lower.contains("black hole") || words.contains("milky") || words.contains("prism") || words.contains("mandala") {
             return .brown
         }
         return .pink
     }
 }
 
-/// Lock-free / zero-allocation stereo procedural ambient synthesizer for `AVAudioSourceNode`.
-/// Only acquires a brief `os_unfair_lock` once per audio render block to snapshot `(mode, volume)`.
+/// Non-blocking / zero-allocation stereo procedural ambient synthesizer for `AVAudioSourceNode`.
+/// Uses `OSAllocatedUnfairLock.withLockIfAvailable` on the audio thread so the real-time callback
+/// never blocks or allocates; smoothly ramps gain across enable, disable, and mode switches.
 public final class AmbientNoiseSynthesizer: @unchecked Sendable {
+    private struct Parameters: Sendable {
+        var mode: AmbientNoiseMode
+        var volume: Float
+        var resetPending: Bool
+    }
+
     private struct ChannelState {
         var rngState: UInt64
         // Paul Kellet 7-state pink noise filter
@@ -61,6 +71,13 @@ public final class AmbientNoiseSynthesizer: @unchecked Sendable {
         var dropletFreq: Float = 900
         var dropletEnv: Float = 0
         var dropletCountdown: Int = 2_400
+
+        mutating func resetFilters() {
+            b0 = 0; b1 = 0; b2 = 0; b3 = 0; b4 = 0; b5 = 0; b6 = 0
+            brown = 0; lp1 = 0; lp2 = 0
+            impulseEnv = 0; impulseAmp = 0; impulseLP = 0
+            dropletEnv = 0; dropletPhase = 0
+        }
 
         mutating func nextUniform() -> Float {
             // xorshift64* (fast, deterministic, zero-allocation)
@@ -90,20 +107,21 @@ public final class AmbientNoiseSynthesizer: @unchecked Sendable {
             return pink
         }
 
-        mutating func nextBrown() -> Float {
+        mutating func nextBrown(leak: Float, stepScale: Float) -> Float {
             let white = nextWhite()
-            brown = (brown + white * 0.032) * 0.994
+            brown = (brown + white * stepScale) * leak
             if brown > 1.0 { brown = 1.0 }
             else if brown < -1.0 { brown = -1.0 }
             return brown * 1.45
         }
     }
 
-    private var paramLock = os_unfair_lock_s()
-    private var _mode: AmbientNoiseMode = .off
-    private var _volume: Float = 0.30
+    private let params: OSAllocatedUnfairLock<Parameters>
 
     // Audio-thread-only synthesis state
+    private var cachedTargetMode: AmbientNoiseMode
+    private var cachedTargetVolume: Float
+    private var renderedMode: AmbientNoiseMode = .off
     private var leftState = ChannelState(rngState: 0x9E37_79B9_7F4A_7C15)
     private var rightState = ChannelState(rngState: 0xD1B5_4A32_D192_ED03)
     private var smoothedGain: Float = 0
@@ -111,16 +129,28 @@ public final class AmbientNoiseSynthesizer: @unchecked Sendable {
     private var fireFlickerPhase: Double = 0
 
     public init(mode: AmbientNoiseMode = .off, volume: Float = 0.30) {
-        self._mode = mode
-        self._volume = Self.clampVolume(volume)
+        let clamped = Self.clampVolume(volume)
+        self.params = OSAllocatedUnfairLock(initialState: Parameters(mode: mode, volume: clamped, resetPending: false))
+        self.cachedTargetMode = mode
+        self.cachedTargetVolume = clamped
+        self.renderedMode = mode
     }
 
     public func update(mode: AmbientNoiseMode, volume: Float) {
         let clamped = Self.clampVolume(volume)
-        os_unfair_lock_lock(&paramLock)
-        _mode = mode
-        _volume = clamped
-        os_unfair_lock_unlock(&paramLock)
+        params.withLock { state in
+            state.mode = mode
+            state.volume = clamped
+        }
+    }
+
+    /// Requests a clean silence/filter reset on the next render block (used after hard engine stop).
+    public func reset() {
+        params.withLock { state in
+            state.mode = .off
+            state.volume = 0
+            state.resetPending = true
+        }
     }
 
     /// Renders `frameCount` non-interleaved stereo frames into `left` and `right` with zero allocations.
@@ -133,16 +163,31 @@ public final class AmbientNoiseSynthesizer: @unchecked Sendable {
         guard frameCount > 0 else { return }
         let sr = (sampleRate.isFinite && sampleRate >= 8_000) ? sampleRate : 48_000
 
-        os_unfair_lock_lock(&paramLock)
-        let mode = _mode
-        let targetVolume = (mode == .off) ? Float(0) : _volume
-        os_unfair_lock_unlock(&paramLock)
+        // Non-blocking try-lock: if UI thread momentarily holds lock, keep previous target for this block.
+        var shouldReset = false
+        params.withLockIfAvailable { state in
+            cachedTargetMode = state.mode
+            cachedTargetVolume = state.volume
+            if state.resetPending {
+                shouldReset = true
+                state.resetPending = false
+            }
+        }
 
-        // ~25 ms exponential gain smoothing prevents clicks when toggling or dragging volume
-        let gainAlpha = Float(1.0 - exp(-1.0 / (0.025 * sr)))
-
-        if mode == .off && smoothedGain < 0.0001 {
+        if shouldReset {
             smoothedGain = 0
+            renderedMode = cachedTargetMode
+            leftState.resetFilters()
+            rightState.resetFilters()
+        }
+
+        let targetMode = cachedTargetMode
+        let targetVolume = (targetMode == .off) ? Float(0) : cachedTargetVolume
+
+        // Fully silent fast path once fade-out completes
+        if targetMode == .off && smoothedGain < 0.0001 {
+            smoothedGain = 0
+            renderedMode = .off
             for i in 0..<frameCount {
                 left[i] = 0
                 right[i] = 0
@@ -150,23 +195,47 @@ public final class AmbientNoiseSynthesizer: @unchecked Sendable {
             return
         }
 
-        let invSR = 1.0 / sr
-        let rainAlpha = Float(1.0 - exp(-2.0 * Double.pi * 1_150.0 * invSR))
-        let vinylAlpha = Float(1.0 - exp(-2.0 * Double.pi * 2_400.0 * invSR))
-        let fireRumbleAlpha = Float(1.0 - exp(-2.0 * Double.pi * 240.0 * invSR))
-        let firePopAlpha = Float(1.0 - exp(-2.0 * Double.pi * 1_600.0 * invSR))
-        let oceanMinAlpha = Float(1.0 - exp(-2.0 * Double.pi * 260.0 * invSR))
-        let oceanMaxAlpha = Float(1.0 - exp(-2.0 * Double.pi * 1_450.0 * invSR))
+        if renderedMode == .off && targetMode != .off {
+            renderedMode = targetMode
+        }
 
+        let invSR = 1.0 / sr
         let twoPi = 2.0 * Double.pi
+        // ~25 ms smooth ramp prevents clicks on enable, disable, mode switches, and slider drags
+        let gainAlpha = Float(1.0 - exp(-1.0 / (0.025 * sr)))
+
+        // Sample-rate-normalized decay constants so 44.1 / 48 / 96 / 192 kHz sound identical
+        let brownLeak = Float(exp(-1.0 / (0.0035 * sr)))
+        let brownStep = Float(0.032 * sqrt(48_000.0 * invSR))
+        let vinylDecay = Float(exp(-1.0 / (0.00014 * sr)))
+        let dropletDecay = Float(exp(-1.0 / (0.0026 * sr)))
+        let firePopDecay = Float(exp(-1.0 / (0.00059 * sr)))
+        let fireIdleDecay = Float(exp(-1.0 / (0.0002 * sr)))
+
+        // Compute only the filter alphas needed for the active rendered mode (or both if mid-switch)
+        let rainAlpha = Float(1.0 - exp(-twoPi * 1_150.0 * invSR))
+        let vinylAlpha = Float(1.0 - exp(-twoPi * 2_400.0 * invSR))
+        let fireRumbleAlpha = Float(1.0 - exp(-twoPi * 240.0 * invSR))
+        let firePopAlpha = Float(1.0 - exp(-twoPi * 1_600.0 * invSR))
+        let oceanMinAlpha = Float(1.0 - exp(-twoPi * 260.0 * invSR))
+        let oceanMaxAlpha = Float(1.0 - exp(-twoPi * 1_450.0 * invSR))
 
         for i in 0..<frameCount {
-            smoothedGain += (targetVolume - smoothedGain) * gainAlpha
+            // When switching active mode A -> B, ramp smoothly to 0 first, flip mode cleanly, then ramp up.
+            let isSwitching = (targetMode != .off && renderedMode != targetMode)
+            let desiredGain: Float = (targetMode == .off || isSwitching) ? 0 : targetVolume
+            smoothedGain += (desiredGain - smoothedGain) * gainAlpha
+
+            if isSwitching && smoothedGain < 0.001 {
+                renderedMode = targetMode
+                leftState.resetFilters()
+                rightState.resetFilters()
+            }
 
             let outL: Float
             let outR: Float
 
-            switch mode {
+            switch renderedMode {
             case .off:
                 outL = 0
                 outR = 0
@@ -176,23 +245,24 @@ public final class AmbientNoiseSynthesizer: @unchecked Sendable {
                 outR = rightState.nextPink() * 0.42
 
             case .brown:
-                outL = leftState.nextBrown() * 0.55
-                outR = rightState.nextBrown() * 0.55
+                outL = leftState.nextBrown(leak: brownLeak, stepScale: brownStep) * 0.55
+                outR = rightState.nextBrown(leak: brownLeak, stepScale: brownStep) * 0.55
 
             case .vinyl:
-                outL = renderVinylSample(state: &leftState, lpAlpha: vinylAlpha, sampleRate: sr)
-                outR = renderVinylSample(state: &rightState, lpAlpha: vinylAlpha, sampleRate: sr)
+                outL = renderVinylSample(state: &leftState, lpAlpha: vinylAlpha, brownLeak: brownLeak, brownStep: brownStep, decay: vinylDecay, sampleRate: sr)
+                outR = renderVinylSample(state: &rightState, lpAlpha: vinylAlpha, brownLeak: brownLeak, brownStep: brownStep, decay: vinylDecay, sampleRate: sr)
 
             case .rain:
-                outL = renderRainSample(state: &leftState, lpAlpha: rainAlpha, sampleRate: sr)
-                outR = renderRainSample(state: &rightState, lpAlpha: rainAlpha, sampleRate: sr)
+                outL = renderRainSample(state: &leftState, lpAlpha: rainAlpha, dropletDecay: dropletDecay, sampleRate: sr)
+                outR = renderRainSample(state: &rightState, lpAlpha: rainAlpha, dropletDecay: dropletDecay, sampleRate: sr)
 
             case .fire:
                 fireFlickerPhase += 0.65 * invSR
                 if fireFlickerPhase >= 1.0 { fireFlickerPhase -= 1.0 }
-                let sway = Float(0.82 + 0.18 * sin(fireFlickerPhase * twoPi) + 0.08 * sin(fireFlickerPhase * twoPi * 2.7))
-                outL = renderFireSample(state: &leftState, rumbleAlpha: fireRumbleAlpha, popAlpha: firePopAlpha, sway: sway, sampleRate: sr)
-                outR = renderFireSample(state: &rightState, rumbleAlpha: fireRumbleAlpha, popAlpha: firePopAlpha, sway: sway, sampleRate: sr)
+                // Integer harmonic (3.0) keeps phase wrap at 1.0 C-infinity continuous with zero click
+                let sway = Float(0.82 + 0.14 * sin(fireFlickerPhase * twoPi) + 0.06 * sin(fireFlickerPhase * twoPi * 3.0))
+                outL = renderFireSample(state: &leftState, rumbleAlpha: fireRumbleAlpha, popAlpha: firePopAlpha, brownLeak: brownLeak, brownStep: brownStep, popDecay: firePopDecay, idleDecay: fireIdleDecay, sway: sway, sampleRate: sr)
+                outR = renderFireSample(state: &rightState, rumbleAlpha: fireRumbleAlpha, popAlpha: firePopAlpha, brownLeak: brownLeak, brownStep: brownStep, popDecay: firePopDecay, idleDecay: fireIdleDecay, sway: sway, sampleRate: sr)
 
             case .ocean:
                 lfoPhase += 0.11 * invSR
@@ -203,33 +273,37 @@ public final class AmbientNoiseSynthesizer: @unchecked Sendable {
                 let shapedR = waveR * waveR * (3.0 - 2.0 * waveR)
                 let alphaL = oceanMinAlpha + (oceanMaxAlpha - oceanMinAlpha) * shapedL
                 let alphaR = oceanMinAlpha + (oceanMaxAlpha - oceanMinAlpha) * shapedR
-                let rawL = leftState.nextPink() * 0.65 + leftState.nextBrown() * 0.45
-                let rawR = rightState.nextPink() * 0.65 + rightState.nextBrown() * 0.45
+                let rawL = leftState.nextPink() * 0.65 + leftState.nextBrown(leak: brownLeak, stepScale: brownStep) * 0.45
+                let rawR = rightState.nextPink() * 0.65 + rightState.nextBrown(leak: brownLeak, stepScale: brownStep) * 0.45
                 leftState.lp1 += (rawL - leftState.lp1) * alphaL
                 rightState.lp1 += (rawR - rightState.lp1) * alphaR
                 outL = leftState.lp1 * (0.22 + 0.52 * shapedL)
                 outR = rightState.lp1 * (0.22 + 0.52 * shapedR)
             }
 
-            left[i] = softLimit(outL * smoothedGain)
-            right[i] = softLimit(outR * smoothedGain)
+            left[i] = softSaturate(outL * smoothedGain)
+            right[i] = softSaturate(outR * smoothedGain)
         }
     }
 
     // MARK: - Mode Render Helpers (Zero Allocation)
 
-    private func renderVinylSample(state: inout ChannelState, lpAlpha: Float, sampleRate: Double) -> Float {
-        // Warm subtle turntable surface hiss
-        let hiss = state.nextPink() * 0.13 + state.nextBrown() * 0.06
+    private func renderVinylSample(
+        state: inout ChannelState,
+        lpAlpha: Float,
+        brownLeak: Float,
+        brownStep: Float,
+        decay: Float,
+        sampleRate: Double
+    ) -> Float {
+        let hiss = state.nextPink() * 0.13 + state.nextBrown(leak: brownLeak, stepScale: brownStep) * 0.06
         state.lp1 += (hiss - state.lp1) * lpAlpha
 
-        // Sparse randomized dust crackle impulses
         state.impulseCountdown -= 1
         if state.impulseCountdown <= 0 {
             let u = max(0.0001, state.nextUniform())
-            // Exponential inter-arrival spacing (~6–16 pops/sec)
-            let meanInterval = sampleRate * 0.085
-            state.impulseCountdown = max(120, Int(-log(Double(u)) * meanInterval))
+            let minSamples = max(60, Int(sampleRate * 0.0025))
+            state.impulseCountdown = max(minSamples, Int(-log(Double(u)) * sampleRate * 0.085))
             state.impulseAmp = (state.nextUniform() * 0.75 + 0.25) * (state.nextUniform() < 0.5 ? -1.0 : 1.0)
             state.impulseEnv = 1.0
         }
@@ -237,7 +311,7 @@ public final class AmbientNoiseSynthesizer: @unchecked Sendable {
         let pop: Float
         if state.impulseEnv > 0.001 {
             pop = state.impulseAmp * state.impulseEnv * 0.65
-            state.impulseEnv *= 0.86
+            state.impulseEnv *= decay
         } else {
             pop = 0
         }
@@ -245,17 +319,21 @@ public final class AmbientNoiseSynthesizer: @unchecked Sendable {
         return state.lp1 + pop
     }
 
-    private func renderRainSample(state: inout ChannelState, lpAlpha: Float, sampleRate: Double) -> Float {
-        // Double-pole muffled indoor rain curtain
+    private func renderRainSample(
+        state: inout ChannelState,
+        lpAlpha: Float,
+        dropletDecay: Float,
+        sampleRate: Double
+    ) -> Float {
         let pink = state.nextPink() * 0.52
         state.lp1 += (pink - state.lp1) * lpAlpha
         state.lp2 += (state.lp1 - state.lp2) * lpAlpha
 
-        // Occasional soft damped raindrop pings
         state.dropletCountdown -= 1
         if state.dropletCountdown <= 0 {
             let u = max(0.0001, state.nextUniform())
-            state.dropletCountdown = max(400, Int(-log(Double(u)) * sampleRate * 0.14))
+            let minSamples = max(200, Int(sampleRate * 0.008))
+            state.dropletCountdown = max(minSamples, Int(-log(Double(u)) * sampleRate * 0.14))
             state.dropletFreq = 650.0 + state.nextUniform() * 1_100.0
             state.dropletEnv = 0.05 + state.nextUniform() * 0.09
             state.dropletPhase = 0
@@ -265,7 +343,7 @@ public final class AmbientNoiseSynthesizer: @unchecked Sendable {
         if state.dropletEnv > 0.0005 {
             state.dropletPhase += Float(2.0 * Double.pi / sampleRate) * state.dropletFreq
             drop = sin(state.dropletPhase) * state.dropletEnv
-            state.dropletEnv *= 0.992
+            state.dropletEnv *= dropletDecay
         } else {
             drop = 0
         }
@@ -277,18 +355,21 @@ public final class AmbientNoiseSynthesizer: @unchecked Sendable {
         state: inout ChannelState,
         rumbleAlpha: Float,
         popAlpha: Float,
+        brownLeak: Float,
+        brownStep: Float,
+        popDecay: Float,
+        idleDecay: Float,
         sway: Float,
         sampleRate: Double
     ) -> Float {
-        // Warm low-frequency flame rumble
-        let rumbleIn = state.nextBrown() * 0.72 * sway
+        let rumbleIn = state.nextBrown(leak: brownLeak, stepScale: brownStep) * 0.72 * sway
         state.lp1 += (rumbleIn - state.lp1) * rumbleAlpha
 
-        // Sparse woody sap pops (low-passed noise burst with rapid decay)
         state.impulseCountdown -= 1
         if state.impulseCountdown <= 0 {
             let u = max(0.0001, state.nextUniform())
-            state.impulseCountdown = max(250, Int(-log(Double(u)) * sampleRate * 0.18))
+            let minSamples = max(120, Int(sampleRate * 0.005))
+            state.impulseCountdown = max(minSamples, Int(-log(Double(u)) * sampleRate * 0.18))
             state.impulseAmp = 0.35 + state.nextUniform() * 0.65
             state.impulseEnv = 1.0
         }
@@ -298,18 +379,18 @@ public final class AmbientNoiseSynthesizer: @unchecked Sendable {
             let burst = state.nextWhite() * state.impulseAmp * state.impulseEnv
             state.impulseLP += (burst - state.impulseLP) * popAlpha
             crackle = state.impulseLP * 0.75
-            state.impulseEnv *= 0.965
+            state.impulseEnv *= popDecay
         } else {
-            state.impulseLP *= 0.9
+            state.impulseLP *= idleDecay
             crackle = 0
         }
 
         return state.lp1 + crackle
     }
 
-    private func softLimit(_ sample: Float) -> Float {
-        if !sample.isFinite { return 0 }
-        return max(-0.95, min(0.95, sample))
+    private func softSaturate(_ sample: Float) -> Float {
+        guard sample.isFinite else { return 0 }
+        return tanhf(sample) * 0.95
     }
 
     private static func clampVolume(_ value: Float) -> Float {

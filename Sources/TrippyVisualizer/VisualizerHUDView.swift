@@ -1299,7 +1299,7 @@ public struct VisualizerHUDView: View {
     // MARK: - Procedural Ambient Sound Bed
 
     private var ambientNoiseSection: some View {
-        let activeMode = controller.effectiveAmbientNoiseMode
+        let activeMode = controller.ambientNoiseMode
         let topRow: [AmbientNoiseMode] = [.off, .vinyl, .rain, .fire]
         let bottomRow: [AmbientNoiseMode] = [.ocean, .pink, .brown]
 
@@ -1335,7 +1335,7 @@ public struct VisualizerHUDView: View {
 
             if activeMode != .off {
                 HStack(spacing: 8) {
-                    Text("Level")
+                    Text("Volume")
                         .font(.system(size: 11))
                         .frame(width: 44, alignment: .leading)
                     Slider(value: $controller.ambientNoiseVolume, in: 0.0...1.0)
@@ -1357,16 +1357,18 @@ public struct VisualizerHUDView: View {
     }
 
     private func ambientModeChip(_ mode: AmbientNoiseMode, isSelected: Bool) -> some View {
-        Button(mode.rawValue) {
+        Button {
             controller.selectAmbientNoiseMode(mode)
+        } label: {
+            Text(mode.rawValue)
+                .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(isSelected ? (mode == .off ? Color.white.opacity(0.2) : Color.mint.opacity(0.45)) : Color.white.opacity(0.08))
+                )
         }
-        .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 4)
-        .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(isSelected ? (mode == .off ? Color.white.opacity(0.2) : Color.mint.opacity(0.45)) : Color.white.opacity(0.08))
-        )
         .buttonStyle(.plain)
     }
 

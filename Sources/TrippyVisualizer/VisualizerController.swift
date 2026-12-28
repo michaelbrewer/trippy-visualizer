@@ -175,6 +175,7 @@ public final class VisualizerController: ObservableObject {
     public private(set) var cachedCustomPresets: [PresetItem] = []
     public private(set) var cachedSampleMilkPresets: [PresetItem] = []
     private var isCapturePausedForLocalSetlist = false
+    private var hasStarted = false
     private var connectedDisplays: [DisplayDescriptor] = []
     private var preferredExternalDisplayID: CGDirectDisplayID?
     private var lastSignalDate = Date()
@@ -254,6 +255,7 @@ public final class VisualizerController: ObservableObject {
     }
 
     public func start() {
+        hasStarted = true
         restartAudioCapture()
         syncRendererInitialState()
         syncAmbientNoise()
@@ -261,6 +263,7 @@ public final class VisualizerController: ObservableObject {
     }
 
     public func stop() {
+        hasStarted = false
         nowPlayingMonitor.stop()
         ambientNoisePlayer.stop()
         setlistPlayer.stop()
@@ -269,13 +272,6 @@ public final class VisualizerController: ObservableObject {
     }
 
     // MARK: - Ambient Sound Bed
-
-    public var effectiveAmbientNoiseMode: AmbientNoiseMode {
-        if ambientMatchScene {
-            return AmbientNoiseMode.recommendedMode(forPresetName: presetLibrary.currentPreset?.name ?? "")
-        }
-        return ambientNoiseMode
-    }
 
     public func selectAmbientNoiseMode(_ mode: AmbientNoiseMode) {
         ambientMatchScene = false
@@ -294,7 +290,12 @@ public final class VisualizerController: ObservableObject {
     }
 
     private func syncAmbientNoise() {
-        ambientNoisePlayer.configure(mode: effectiveAmbientNoiseMode, volume: ambientNoiseVolume)
+        guard hasStarted else { return }
+        let didStartEngine = ambientNoisePlayer.configure(mode: ambientNoiseMode, volume: ambientNoiseVolume)
+        // If system audio tap started before our process had a Core Audio process object, recreate it once so ambient audio stays excluded.
+        if didStartEngine && audioSource == .systemAudio && !isCapturePausedForLocalSetlist && !captureManager.didExcludeSelfProcess {
+            restartAudioCapture()
+        }
     }
 
     public func refreshInputDevices() {
