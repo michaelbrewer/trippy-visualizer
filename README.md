@@ -11,6 +11,12 @@ All screenshots below are rendered directly from the original MIT-licensed OpenG
 | **Flying Between Mountains** | **Black Hole** |
 | :---: | :---: |
 | ![Flying Between Mountains](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@5b746a0/docs/screenshots/flying-mountains.png) | ![Black Hole](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@5b746a0/docs/screenshots/black-hole.png) |
+| **Kaleidoscope Mandala** | **Cyber Warp Tunnel** |
+| ![Kaleidoscope Mandala](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@acc4546/docs/screenshots/kaleidoscope-mandala.png) | ![Cyber Warp Tunnel](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@acc4546/docs/screenshots/cyber-warp-tunnel.png) |
+| **Northern Lights** | **Bioluminescent Abyss** |
+| ![Northern Lights](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@acc4546/docs/screenshots/northern-lights.png) | ![Bioluminescent Abyss](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@acc4546/docs/screenshots/bioluminescent-abyss.png) |
+| **Neon Metropolis** | **Liquid Prism** |
+| ![Neon Metropolis](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@acc4546/docs/screenshots/neon-metropolis.png) | ![Liquid Prism](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@acc4546/docs/screenshots/liquid-prism.png) |
 | **Layer 2: Black Hole + Star Swarm** | **Layer 2: Milky Way + Chomp Circuit** |
 | ![Layered Black Hole + Star Swarm](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@5b746a0/docs/screenshots/layered-black-hole-star-swarm.png) | ![Layered Milky Way + Chomp Circuit](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@5b746a0/docs/screenshots/layered-milky-way-chomp.png) |
 | **Milky Way** | **Synth Runner** |
