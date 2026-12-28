@@ -39,6 +39,7 @@ All screenshots below are rendered directly from the original MIT-licensed OpenG
 - **Song-Matched Visuals, Media Remote & Setlist Player (`Songs` tab):**
   - **Auto-Follow:** Detects live tracks from Apple Music & Spotify, adds a slim top-bar `⏮ ⏯ ⏭` remote + 1-click **Pin Visual to Song**, and queues visuals to switch on track changes.
   - **Setlist Mini Player:** Drag-and-drop local audio files (MP3/M4A/FLAC/WAV played natively with zero-latency DSP tapping) or import Apple Music user/subscription playlists, and pair each song row 1-to-1 with its own Base Visual + Layer 2 Overlay.
+- **Procedural Ambient Sound Bed (`Sound` tab):** Layer zero-asset real-time **Vinyl**, **Rain**, **Fire**, **Ocean**, **Pink**, or **Brown** noise underneath your music (with optional **Match Scene** auto-pairing) on a dedicated `AVAudioEngine` strictly isolated from the visualizer's beat/drum detection.
 - **Cycle or Stay**: Lock onto one visualization (`Space` / `L`) or auto-cycle with smooth MilkDrop blends, shuffle, favorites, and search.
 
 ## Install
