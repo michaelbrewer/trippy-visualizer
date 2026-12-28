@@ -8,8 +8,14 @@ A lightweight native macOS music visualizer built in **Swift + AppKit + SwiftUI 
 
 All screenshots below are rendered directly from the original MIT-licensed OpenGL 4.1 `.glsl` shaders bundled in `Resources/Presets/Custom/`:
 
-| **Sacred Floral Vortex** | **Nocturnal Bloom Cycle** |
+| **Shan Shui Ink Scroll** | **Exotic Bloom Cycle** |
 | :---: | :---: |
+| ![Shan Shui Ink Scroll](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@c817f6c/docs/screenshots/shan-shui-ink-scroll.png) | ![Exotic Bloom Cycle](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@c817f6c/docs/screenshots/exotic-bloom-cycle.png) |
+| **Midnight Bloom Vortex** | **Spiral Particle Basin** |
+| ![Midnight Bloom Vortex](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@c817f6c/docs/screenshots/midnight-bloom-vortex.png) | ![Spiral Particle Basin](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@c817f6c/docs/screenshots/spiral-particle-basin.png) |
+| **Singularity Wireframe Funnel** | **Polygonal Wireframe Tunnel** |
+| ![Singularity Wireframe Funnel](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@c817f6c/docs/screenshots/singularity-wireframe-funnel.png) | ![Polygonal Wireframe Tunnel](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@c817f6c/docs/screenshots/polygonal-wireframe-tunnel.png) |
+| **Sacred Floral Vortex** | **Nocturnal Bloom Cycle** |
 | ![Sacred Floral Vortex](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@ed8eb97/docs/screenshots/sacred-floral-vortex.png) | ![Nocturnal Bloom Cycle](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@ed8eb97/docs/screenshots/nocturnal-bloom-cycle.png) |
 | **Flying Between Mountains** | **Black Hole** |
 | ![Flying Between Mountains](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@5b746a0/docs/screenshots/flying-mountains.png) | ![Black Hole](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@5b746a0/docs/screenshots/black-hole.png) |
@@ -32,7 +38,7 @@ All screenshots below are rendered directly from the original MIT-licensed OpenG
 
 - **100% Native macOS App (`TrippyVisualizer.app`)**: No Electron, no browser, no BlackHole virtual driver required (macOS 14.2+, Apple Silicon).
 - **Zero-Driver System Audio Capture**: Uses Apple's Core Audio Process Tap (`AudioHardwareCreateProcessTap`) to react directly to Spotify, Apple Music, Tidal, YouTube, or any Mac app—with instant fallback to any microphone or audio interface.
-- **MilkDrop Engine (`libprojectM` v4.1.8) + Custom OpenGL 4.1 `.glsl` Shaders**: Ships with 2 original starter `.milk` presets plus 17 original audio-reactive `.glsl` scenes (`Sacred Floral Vortex`, `Nocturnal Bloom Cycle`, `Black Hole`, `Flying Between Mountains`, `Milky Way`, `Cyber Warp Tunnel`, `Kaleidoscope Mandala`, `Bioluminescent Abyss`, `Northern Lights`, `Neon Metropolis`, `Liquid Prism`, `Lo-Fi Vinyl Hamster`, `Lo-Fi Fireside Cat`, `Tropical Parrot`, `Synth Runner`, `Chomp Circuit`, `Star Swarm`). Load thousands of community `.milk` presets or your own `.glsl` shaders anytime via `⌘O`.
+- **MilkDrop Engine (`libprojectM` v4.1.8) + Custom OpenGL 4.1 `.glsl` Shaders**: Ships with 2 original starter `.milk` presets plus 28 original audio-reactive `.glsl` scenes (`Shan Shui Ink Scroll`, `Exotic Bloom Cycle`, `Midnight Bloom Vortex`, `Stained-Glass Bloom Bouquet`, `Moonlight Bloom Conservatory`, `Sacred Floral Vortex`, `Nocturnal Bloom Cycle`, `Spiral Particle Basin`, `Singularity Wireframe Funnel`, `Spiky Resonance Orb`, `Polygonal Wireframe Tunnel`, `Radial Pulse EQ Tunnel`, `Fiber-Optic Cascade`, `Black Hole`, `Flying Between Mountains`, `Milky Way`, `Cyber Warp Tunnel`, `Kaleidoscope Mandala`, `Bioluminescent Abyss`, `Northern Lights`, `Neon Metropolis`, `Liquid Prism`, `Lo-Fi Vinyl Hamster`, `Lo-Fi Fireside Cat`, `Tropical Parrot`, `Synth Runner`, `Chomp Circuit`, `Star Swarm`). Load thousands of community `.milk` presets or your own `.glsl` shaders anytime via `⌘O`.
 - **Layer 2 GPU Blending**: Layer any `.glsl` scene (like `Chomp Circuit`, `Star Swarm`, or `Synth Runner`) directly on top of MilkDrop or another custom scene with **Crisp** (luma-key), **Screen**, or **Glow** (additive) blending and an Opacity slider.
 - **Sonic Visualiser-Inspired Reactivity Tuning**:
   - Real-time Accelerate (`vDSP`) 3-band biquad EQ (**Bass / Mid / Treble**) shapes the signal fed into the visualizer *without* altering your speakers.
@@ -152,7 +158,7 @@ NOTARY_PROFILE="your-notary-profile" \
 | `D` or `⌘D` | Toggle **Dual-Screen Mode** (visuals on external display, controls on main screen; requires 2+ displays) |
 | `O` | Cycle Layer 2 Overlay (`Off` → custom scenes) |
 | `H` or `Tab` | Show / hide entire translucent HUD |
-| `F` | Toggle native macOS Fullscreen |
+| `F` / `Esc` | Toggle native macOS Fullscreen (`Esc` exits fullscreen cleanly) |
 | `⌘O` | Load a custom folder of `.milk` / `.glsl` presets |
 
 ## Architecture
@@ -162,7 +168,7 @@ NOTARY_PROFILE="your-notary-profile" \
 | `Sources/AudioDSP/` | Accelerate (`vDSP`) 3-band biquad EQ, spectral-flux drum onset detector & stereo ring buffer |
 | `Sources/CProjectM/` | C module shim dynamically linking `libprojectM-4.dylib` (LGPL-2.1) |
 | `Sources/TrippyVisualizer/` | Native AppKit/SwiftUI app, Core Audio Process Tap capture, OpenGL 4.1 renderer & Layer 2 GLSL blender |
-| `Resources/Presets/Custom/` | 17 original MIT-licensed `.glsl` scenes |
+| `Resources/Presets/Custom/` | 28 original MIT-licensed `.glsl` scenes |
 | `Resources/Presets/Starter/` | 2 original MIT-licensed `.milk` starter presets |
 | `Tests/AudioDSPTests/` | DSP EQ/onset/ring-buffer tests + headless OpenGL 4.1 GLSL compile tests |
 | `scripts/` | `setup-projectm.sh` (SHA-256 verified), `build-app.sh`, `package-dmg.sh`, `fetch-milkdrop-presets.sh` |
