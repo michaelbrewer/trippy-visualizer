@@ -8,8 +8,14 @@ A lightweight native macOS music visualizer built in **Swift + AppKit + SwiftUI 
 
 All screenshots below are rendered directly from the original MIT-licensed OpenGL 4.1 `.glsl` shaders bundled in `Resources/Presets/Custom/`:
 
-| **Shan Shui Ink Scroll** | **Exotic Bloom Cycle** |
+| **Ukiyo-e Woodblock Coast** | **Desert Caravan Dunes** |
 | :---: | :---: |
+| ![Ukiyo-e Woodblock Coast](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@8a6e82b/docs/screenshots/ukiyo-e-woodblock-coast.png) | ![Desert Caravan Dunes](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@8a6e82b/docs/screenshots/desert-caravan-dunes.png) |
+| **Alpine Viaduct Train** | **Rainy Night Train** |
+| ![Alpine Viaduct Train](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@8a6e82b/docs/screenshots/alpine-viaduct-train.png) | ![Rainy Night Train](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@8a6e82b/docs/screenshots/rainy-night-train.png) |
+| **Abyssal Trench Scroll** | **Papercut Enchanted Forest** |
+| ![Abyssal Trench Scroll](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@8a6e82b/docs/screenshots/abyssal-trench-scroll.png) | ![Papercut Enchanted Forest](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@8a6e82b/docs/screenshots/papercut-enchanted-forest.png) |
+| **Shan Shui Ink Scroll** | **Exotic Bloom Cycle** |
 | ![Shan Shui Ink Scroll](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@c817f6c/docs/screenshots/shan-shui-ink-scroll.png) | ![Exotic Bloom Cycle](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@c817f6c/docs/screenshots/exotic-bloom-cycle.png) |
 | **Midnight Bloom Vortex** | **Spiral Particle Basin** |
 | ![Midnight Bloom Vortex](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@c817f6c/docs/screenshots/midnight-bloom-vortex.png) | ![Spiral Particle Basin](https://cdn.jsdelivr.net/gh/michaelbrewer/trippy-visualizer@c817f6c/docs/screenshots/spiral-particle-basin.png) |
@@ -38,7 +44,7 @@ All screenshots below are rendered directly from the original MIT-licensed OpenG
 
 - **100% Native macOS App (`TrippyVisualizer.app`)**: No Electron, no browser, no BlackHole virtual driver required (macOS 14.2+, Apple Silicon).
 - **Zero-Driver System Audio Capture**: Uses Apple's Core Audio Process Tap (`AudioHardwareCreateProcessTap`) to react directly to Spotify, Apple Music, Tidal, YouTube, or any Mac app—with instant fallback to any microphone or audio interface.
-- **MilkDrop Engine (`libprojectM` v4.1.8) + Custom OpenGL 4.1 `.glsl` Shaders**: Ships with 2 original starter `.milk` presets plus 28 original audio-reactive `.glsl` scenes (`Shan Shui Ink Scroll`, `Exotic Bloom Cycle`, `Midnight Bloom Vortex`, `Stained-Glass Bloom Bouquet`, `Moonlight Bloom Conservatory`, `Sacred Floral Vortex`, `Nocturnal Bloom Cycle`, `Spiral Particle Basin`, `Singularity Wireframe Funnel`, `Spiky Resonance Orb`, `Polygonal Wireframe Tunnel`, `Radial Pulse EQ Tunnel`, `Fiber-Optic Cascade`, `Black Hole`, `Flying Between Mountains`, `Milky Way`, `Cyber Warp Tunnel`, `Kaleidoscope Mandala`, `Bioluminescent Abyss`, `Northern Lights`, `Neon Metropolis`, `Liquid Prism`, `Lo-Fi Vinyl Hamster`, `Lo-Fi Fireside Cat`, `Tropical Parrot`, `Synth Runner`, `Chomp Circuit`, `Star Swarm`). Load thousands of community `.milk` presets or your own `.glsl` shaders anytime via `⌘O`.
+- **MilkDrop Engine (`libprojectM` v4.1.8) + Custom OpenGL 4.1 `.glsl` Shaders**: Ships with 2 original starter `.milk` presets plus 34 original audio-reactive `.glsl` scenes (`Ukiyo-e Woodblock Coast`, `Desert Caravan Dunes`, `Alpine Viaduct Train`, `Rainy Night Train`, `Abyssal Trench Scroll`, `Papercut Enchanted Forest`, `Shan Shui Ink Scroll`, `Exotic Bloom Cycle`, `Midnight Bloom Vortex`, `Stained-Glass Bloom Bouquet`, `Moonlight Bloom Conservatory`, `Sacred Floral Vortex`, `Nocturnal Bloom Cycle`, `Spiral Particle Basin`, `Singularity Wireframe Funnel`, `Spiky Resonance Orb`, `Polygonal Wireframe Tunnel`, `Radial Pulse EQ Tunnel`, `Fiber-Optic Cascade`, `Black Hole`, `Flying Between Mountains`, `Milky Way`, `Cyber Warp Tunnel`, `Kaleidoscope Mandala`, `Bioluminescent Abyss`, `Northern Lights`, `Neon Metropolis`, `Liquid Prism`, `Lo-Fi Vinyl Hamster`, `Lo-Fi Fireside Cat`, `Tropical Parrot`, `Synth Runner`, `Chomp Circuit`, `Star Swarm`). Load thousands of community `.milk` presets or your own `.glsl` shaders anytime via `⌘O`.
 - **Layer 2 GPU Blending**: Layer any `.glsl` scene (like `Chomp Circuit`, `Star Swarm`, or `Synth Runner`) directly on top of MilkDrop or another custom scene with **Crisp** (luma-key), **Screen**, or **Glow** (additive) blending and an Opacity slider.
 - **Sonic Visualiser-Inspired Reactivity Tuning**:
   - Real-time Accelerate (`vDSP`) 3-band biquad EQ (**Bass / Mid / Treble**) shapes the signal fed into the visualizer *without* altering your speakers.
@@ -168,7 +174,7 @@ NOTARY_PROFILE="your-notary-profile" \
 | `Sources/AudioDSP/` | Accelerate (`vDSP`) 3-band biquad EQ, spectral-flux drum onset detector & stereo ring buffer |
 | `Sources/CProjectM/` | C module shim dynamically linking `libprojectM-4.dylib` (LGPL-2.1) |
 | `Sources/TrippyVisualizer/` | Native AppKit/SwiftUI app, Core Audio Process Tap capture, OpenGL 4.1 renderer & Layer 2 GLSL blender |
-| `Resources/Presets/Custom/` | 28 original MIT-licensed `.glsl` scenes |
+| `Resources/Presets/Custom/` | 34 original MIT-licensed `.glsl` scenes |
 | `Resources/Presets/Starter/` | 2 original MIT-licensed `.milk` starter presets |
 | `Tests/AudioDSPTests/` | DSP EQ/onset/ring-buffer tests + headless OpenGL 4.1 GLSL compile tests |
 | `scripts/` | `setup-projectm.sh` (SHA-256 verified), `build-app.sh`, `package-dmg.sh`, `fetch-milkdrop-presets.sh` |
