@@ -1,6 +1,6 @@
 cask "trippy-visualizer" do
-  version "1.3.0"
-  sha256 "4d565751ef64f63c5042611990f3db81b0c6216167b99077cf91b0fc5fe07e89"
+  version "1.4.0"
+  sha256 "452cd8902571f55520f8757aa9ff36808633b59377aa172e7557fe41f7c34322"
 
   url "https://github.com/michaelbrewer/trippy-visualizer/releases/download/v#{version}/TrippyVisualizer-#{version}.dmg"
   name "Trippy Visualizer"
