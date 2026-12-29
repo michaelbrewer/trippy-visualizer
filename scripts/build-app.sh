@@ -6,7 +6,15 @@ cd "$ROOT_DIR"
 
 # Set BUNDLE_MILKDROP_PACK=0 when building a clean public release without local third-party .milk packs
 BUNDLE_MILKDROP_PACK="${BUNDLE_MILKDROP_PACK:-1}"
-CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+if [[ -z "${CODESIGN_IDENTITY+x}" ]]; then
+  # For local builds, prefer a local Apple Development identity so macOS TCC remembers audio permission across rebuilds
+  if [[ -z "${CI:-}" && "$BUNDLE_MILKDROP_PACK" == "1" ]]; then
+    AUTO_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[[:space:]]*[0-9]*)[[:space:]]*[0-9A-F]\{40\}[[:space:]]*"\(Apple Development:[^"]*\)"/\1/p' | head -n 1 || true)"
+    CODESIGN_IDENTITY="${AUTO_IDENTITY:--}"
+  else
+    CODESIGN_IDENTITY="-"
+  fi
+fi
 APP_VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")"
 
 if [[ ! -f "vendor/projectm-install/lib/libprojectM-4.dylib" ]]; then
@@ -101,14 +109,26 @@ EOF
 
 echo "Signing TrippyVisualizer.app (identity: ${CODESIGN_IDENTITY})..."
 SIGN_ARGS=(--force --sign "$CODESIGN_IDENTITY")
+ENTITLEMENTS_PATH="$ROOT_DIR/Resources/TrippyVisualizer.entitlements"
 if [[ "$CODESIGN_IDENTITY" != "-" ]]; then
-  SIGN_ARGS+=(--options runtime --timestamp)
+  if [[ "$CODESIGN_IDENTITY" == Developer\ ID* ]]; then
+    SIGN_ARGS+=(--options runtime --timestamp)
+  else
+    SIGN_ARGS+=(--options runtime)
+  fi
+  if [[ -f "$ENTITLEMENTS_PATH" ]]; then
+    SIGN_ARGS+=(--entitlements "$ENTITLEMENTS_PATH")
+  fi
 fi
 
-# Sign embedded dylib first, then the outer .app bundle
+# Sign embedded dylib first (without app entitlements), then the outer .app bundle
+DYLIB_SIGN_ARGS=(--force --sign "$CODESIGN_IDENTITY")
+if [[ "$CODESIGN_IDENTITY" == Developer\ ID* ]]; then
+  DYLIB_SIGN_ARGS+=(--timestamp)
+fi
 for dylib in "$APP_DIR"/Contents/Frameworks/*.dylib; do
   if [[ -f "$dylib" && ! -L "$dylib" ]]; then
-    codesign "${SIGN_ARGS[@]}" "$dylib"
+    codesign "${DYLIB_SIGN_ARGS[@]}" "$dylib"
   fi
 done
 codesign "${SIGN_ARGS[@]}" "$APP_DIR"

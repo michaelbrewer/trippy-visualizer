@@ -4,8 +4,9 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-# Clean public release DMG omits local third-party MilkDrop packs by default
+# Clean public release DMG omits local third-party MilkDrop packs and never auto-selects personal Apple Development certs
 export BUNDLE_MILKDROP_PACK="${BUNDLE_MILKDROP_PACK:-0}"
+export CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 APP_VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")"
 
 ./scripts/build-app.sh
